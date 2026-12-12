@@ -1,9 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
 import '../../core/app_colors.dart';
 import '../../core/app_routes.dart';
 import '../../core/app_text_styles.dart';
-import '../../data/app_database.dart';
 import '../../data/auth_repository.dart';
 import '../../widgets/app_modal_dialog.dart';
 import '../../widgets/custom_text_field.dart';
@@ -52,7 +50,7 @@ class _LoginScreenState extends State<LoginScreen> {
     }
 
     setState(() => _loading = true);
-    final repo = AuthRepository(context.read<AppDb>());
+    const repo = AuthRepository();
     final error = await repo.login(email: email, password: password);
     if (!mounted) return;
     setState(() => _loading = false);
@@ -95,10 +93,10 @@ class _LoginScreenState extends State<LoginScreen> {
                         ),
                       ),
                       const SizedBox(height: 32),
-                      // Email Field
+                      // Email / No. WA Field
                       CustomTextField(
-                        label: 'Email Address',
-                        hint: 'Masukkan email kampus',
+                        label: 'Email / No. WhatsApp',
+                        hint: 'Masukkan email atau no. WA (08...)',
                         controller: _emailController,
                         keyboardType: TextInputType.emailAddress,
                       ),
@@ -174,18 +172,6 @@ class _LoginScreenState extends State<LoginScreen> {
                         ),
                       ),
                       const SizedBox(height: 24),
-                      // Home Indicator
-                      Center(
-                        child: Container(
-                          width: 134,
-                          height: 5,
-                          decoration: BoxDecoration(
-                            color: AppColors.textPrimary,
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 8),
                     ],
                   ),
                 ),

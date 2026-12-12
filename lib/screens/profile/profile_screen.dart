@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -9,14 +11,18 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/app_colors.dart';
 import '../../core/app_routes.dart';
 import '../../core/app_text_styles.dart';
-import '../../data/app_database.dart';
+import '../../core/password_validator.dart';
 import '../../data/auth_repository.dart';
+import '../../models/user_model.dart';
 import '../../providers/theme_provider.dart';
 import '../../widgets/app_modal_dialog.dart';
+import '../../widgets/password_requirements_checklist.dart';
 import 'edit_profile_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
-  const ProfileScreen({super.key});
+  final VoidCallback? onReplayTour;
+
+  const ProfileScreen({super.key, this.onReplayTour});
 
   @override
   State<ProfileScreen> createState() => _ProfileScreenState();
@@ -30,7 +36,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   // Pengaturan Preferensi & Notifikasi
   String _selectedLanguage = 'Indonesia'; // 'Indonesia' atau 'English'
-  bool _biometricEnabled = true;
   bool _notifMealTime = true;
   bool _notifPromo = true;
   bool _notifCourier = true;
@@ -45,24 +50,33 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<void> _loadUserAndPreferences() async {
-    final db = context.read<AppDb>();
-    final user = await AuthRepository(db).currentUser();
-    final email = user?.email ?? 'abdurrahim.workspace@gmail.com';
+    User? user;
+    try {
+      user = await const AuthRepository().currentUser();
+    } catch (_) {
+      user = AuthRepository.cachedSessionUser;
+    }
+    final email = user?.email ?? '';
     final extras = await UserProfileExtras.load(email);
 
-    final lang = await _prefs.getString('app_pref_lang') ?? 'Indonesia';
-    final bioAuth = await _prefs.getBool('app_pref_biometric') ?? true;
-    final nMeal = await _prefs.getBool('app_notif_meal') ?? true;
-    final nPromo = await _prefs.getBool('app_notif_promo') ?? true;
-    final nCourier = await _prefs.getBool('app_notif_courier') ?? true;
-    final nWa = await _prefs.getBool('app_notif_wa') ?? true;
+    String lang = 'Indonesia';
+    bool nMeal = true;
+    bool nPromo = true;
+    bool nCourier = true;
+    bool nWa = true;
+    try {
+      lang = await _prefs.getString('app_pref_lang') ?? 'Indonesia';
+      nMeal = await _prefs.getBool('app_notif_meal') ?? true;
+      nPromo = await _prefs.getBool('app_notif_promo') ?? true;
+      nCourier = await _prefs.getBool('app_notif_courier') ?? true;
+      nWa = await _prefs.getBool('app_notif_wa') ?? true;
+    } catch (_) {}
 
     if (!mounted) return;
     setState(() {
       _user = user;
       _extras = extras;
       _selectedLanguage = (lang == 'English') ? 'English' : 'Indonesia';
-      _biometricEnabled = bioAuth;
       _notifMealTime = nMeal;
       _notifPromo = nPromo;
       _notifCourier = nCourier;
@@ -135,232 +149,23 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   // ==================== BOTTOM SHEETS UNTUK TIAP MENU ====================
 
-  /// 1. Sheet Password & Keamanan
-  void _showPasswordSecuritySheet() {
-    final currentPwdCtrl = TextEditingController();
-    final newPwdCtrl = TextEditingController();
-    final confirmPwdCtrl = TextEditingController();
-    bool obscureCurrent = true;
-    bool obscureNew = true;
-    String? errorMsg;
-
-    showModalBottomSheet(
+  /// 1. Sheet Password & Keamanan (Ubah Password Akun tanpa toggle PIN/Biometrik)
+  Future<void> _showPasswordSecuritySheet() async {
+    final saved = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
       backgroundColor: AppColors.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setSheetState) {
-            return Padding(
-              padding: EdgeInsets.only(
-                left: 20,
-                right: 20,
-                top: 20,
-                bottom: MediaQuery.of(ctx).viewInsets.bottom + 24,
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        _isEn ? 'Password & Security' : 'Password & Keamanan',
-                        style: AppTextStyles.h3.copyWith(fontSize: 17),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.close_rounded, size: 20),
-                        onPressed: () => Navigator.pop(ctx),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: AppColors.secondaryBg,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Row(
-                      children: [
-                        const Icon(
-                          Icons.fingerprint_rounded,
-                          color: AppColors.primary,
-                          size: 22,
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                _isEn
-                                    ? 'Biometric & Transaction PIN'
-                                    : 'PIN Transaksi & Biometrik',
-                                style: AppTextStyles.bodyMedium.copyWith(
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 13,
-                                ),
-                              ),
-                              Text(
-                                _isEn
-                                    ? 'Quick verification during checkout'
-                                    : 'Verifikasi cepat saat transaksi pesanan',
-                                style: AppTextStyles.bodySmall.copyWith(
-                                  color: AppColors.textSecondary,
-                                  fontSize: 11,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Switch(
-                          value: _biometricEnabled,
-                          activeTrackColor: AppColors.primary,
-                          onChanged: (val) async {
-                            setSheetState(() => _biometricEnabled = val);
-                            setState(() => _biometricEnabled = val);
-                            await _prefs.setBool('app_pref_biometric', val);
-                          },
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Text(
-                    _isEn ? 'Change Account Password' : 'Ubah Password Akun',
-                    style: AppTextStyles.bodyMedium.copyWith(
-                      fontWeight: FontWeight.w700,
-                      fontSize: 13.5,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: currentPwdCtrl,
-                    obscureText: obscureCurrent,
-                    decoration: InputDecoration(
-                      labelText:
-                          _isEn ? 'Current Password' : 'Password Saat Ini',
-                      suffixIcon: IconButton(
-                        icon: Icon(
-                          obscureCurrent
-                              ? Icons.visibility_off_outlined
-                              : Icons.visibility_outlined,
-                          size: 18,
-                        ),
-                        onPressed: () => setSheetState(
-                            () => obscureCurrent = !obscureCurrent),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: newPwdCtrl,
-                    obscureText: obscureNew,
-                    decoration: InputDecoration(
-                      labelText: _isEn ? 'New Password' : 'Password Baru',
-                      suffixIcon: IconButton(
-                        icon: Icon(
-                          obscureNew
-                              ? Icons.visibility_off_outlined
-                              : Icons.visibility_outlined,
-                          size: 18,
-                        ),
-                        onPressed: () =>
-                            setSheetState(() => obscureNew = !obscureNew),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: confirmPwdCtrl,
-                    obscureText: obscureNew,
-                    decoration: InputDecoration(
-                      labelText: _isEn
-                          ? 'Confirm New Password'
-                          : 'Konfirmasi Password Baru',
-                    ),
-                  ),
-                  if (errorMsg != null) ...[
-                    const SizedBox(height: 10),
-                    Text(
-                      errorMsg!,
-                      style: const TextStyle(
-                        color: AppColors.danger,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 18),
-                  SizedBox(
-                    width: double.infinity,
-                    height: 48,
-                    child: ElevatedButton(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.primary,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                      onPressed: () async {
-                        final cur = currentPwdCtrl.text.trim();
-                        final nw = newPwdCtrl.text.trim();
-                        final cf = confirmPwdCtrl.text.trim();
-
-                        if (nw.length < 6) {
-                          setSheetState(() {
-                            errorMsg =
-                                'Password baru minimal harus 6 karakter.';
-                          });
-                          return;
-                        }
-                        if (nw != cf) {
-                          setSheetState(() {
-                            errorMsg = 'Konfirmasi password baru tidak cocok.';
-                          });
-                          return;
-                        }
-
-                        final email =
-                            _user?.email ?? 'abdurrahim.workspace@gmail.com';
-                        final repo = AuthRepository(context.read<AppDb>());
-                        final err = await repo.changePassword(
-                          email: email,
-                          currentPassword: cur,
-                          newPassword: nw,
-                        );
-                        if (err != null) {
-                          setSheetState(() => errorMsg = err);
-                          return;
-                        }
-
-                        if (!ctx.mounted) return;
-                        Navigator.pop(ctx);
-                        _showToast('Password akun berhasil diperbarui!');
-                      },
-                      child: Text(
-                        _isEn ? 'Update Password' : 'Simpan Password Baru',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.w700,
-                          fontSize: 14,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            );
-          },
-        );
-      },
+      builder: (_) => _ChangePasswordSheet(
+        email: _user?.email ?? '',
+        isEn: _isEn,
+      ),
     );
+    if (saved == true && mounted) {
+      _showToast('Password akun berhasil diperbarui!');
+    }
   }
 
   /// 2. Sheet Pengaturan Notifikasi
@@ -1009,10 +814,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
   Widget build(BuildContext context) {
     final name = (_user?.fullName != null && _user!.fullName.trim().isNotEmpty)
         ? _user!.fullName
-        : 'Abdurrahim';
-    final bioLines = _extras.bio.trim().isNotEmpty
-        ? _extras.bio.trim()
-        : 'Mahasiswa\nUniversitas Brawijaya';
+        : 'Pengguna KateringKita';
+    final bioLines = _extras.bio.trim();
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
@@ -1063,13 +866,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   iconBg: const Color(0xFFFEF3C7),
                   iconColor: const Color(0xFFD97706),
                   title: _isEn ? 'Password & Security' : 'Password & Keamanan',
-                  subtitle: _biometricEnabled
-                      ? (_isEn
-                          ? 'Transaction PIN & Biometric active'
-                          : 'PIN Transaksi & Biometrik aktif')
-                      : (_isEn
-                          ? 'Manage account password'
-                          : 'Kelola password keamanan akun'),
+                  subtitle: _isEn
+                      ? 'Manage account password'
+                      : 'Kelola kata sandi akun',
                   onTap: _showPasswordSecuritySheet,
                 ),
                 _buildCardDivider(),
@@ -1196,6 +995,17 @@ class _ProfileScreenState extends State<ProfileScreen> {
               const SizedBox(height: 8),
               _buildSectionCard([
                 _buildSettingTile(
+                  icon: Icons.explore_outlined,
+                  iconBg: const Color(0xFFFFF1E8),
+                  iconColor: AppColors.primary,
+                  title: _isEn ? 'App Guide' : 'Panduan Aplikasi',
+                  subtitle: _isEn
+                      ? 'Replay quick feature tour'
+                      : 'Ulangi tur singkat fitur KateringKita',
+                  onTap: () => widget.onReplayTour?.call(),
+                ),
+                _buildCardDivider(),
+                _buildSettingTile(
                   icon: Icons.access_time_rounded,
                   iconBg: const Color(0xFFF1F5F9),
                   iconColor: const Color(0xFF475569),
@@ -1229,7 +1039,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       context,
                       onConfirm: () async {
                         final nav = Navigator.of(context);
-                        final repo = AuthRepository(context.read<AppDb>());
+                        const repo = AuthRepository();
                         await repo.logout();
                         nav.pushNamedAndRemoveUntil(
                           AppRoutes.login,
@@ -1368,17 +1178,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 3),
-                  Text(
-                    bioLines,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppTextStyles.bodySmall.copyWith(
-                      color: AppColors.textSecondary,
-                      fontSize: 12,
-                      height: 1.35,
+                  if (bioLines.isNotEmpty) ...[
+                    const SizedBox(height: 3),
+                    Text(
+                      bioLines,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTextStyles.bodySmall.copyWith(
+                        color: AppColors.textSecondary,
+                        fontSize: 12,
+                        height: 1.35,
+                      ),
                     ),
-                  ),
+                  ],
                   const SizedBox(height: 10),
                   Container(
                     padding: const EdgeInsets.symmetric(
@@ -1424,44 +1236,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
-  Widget _buildHeaderAvatar(String name) {
-    if (_extras.avatarPath.isNotEmpty) {
-      final file = File(_extras.avatarPath);
-      if (file.existsSync()) {
-        return ClipRRect(
-          borderRadius: BorderRadius.circular(16),
-          child: Image.file(
-            file,
-            width: 68,
-            height: 68,
-            fit: BoxFit.cover,
-          ),
-        );
-      }
-    }
-
-    if (_extras.avatarIndex == 0) {
-      return ClipRRect(
-        borderRadius: BorderRadius.circular(16),
-        child: Image.asset(
-          'assets/images/avatar_abdurrahim.png',
-          width: 68,
-          height: 68,
-          fit: BoxFit.cover,
-          errorBuilder: (context, error, stackTrace) => Container(
-            width: 68,
-            height: 68,
-            color: AppColors.primarySoft,
-            child: const Icon(
-              Icons.person_rounded,
-              color: AppColors.primary,
-              size: 34,
-            ),
-          ),
-        ),
-      );
-    }
-
+  Widget _buildInitialHeaderAvatar(String name) {
     final initial = name.trim().isNotEmpty ? name.trim()[0].toUpperCase() : 'U';
     return Container(
       width: 68,
@@ -1481,6 +1256,55 @@ class _ProfileScreenState extends State<ProfileScreen> {
         ),
       ),
     );
+  }
+
+  Widget _buildHeaderAvatar(String name) {
+    final remoteAvatarUrl = _user?.avatarUrl?.trim() ?? '';
+    if (remoteAvatarUrl.isNotEmpty) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(16),
+        child: Image.network(
+          remoteAvatarUrl,
+          width: 68,
+          height: 68,
+          fit: BoxFit.cover,
+          errorBuilder: (context, error, stackTrace) =>
+              _buildInitialHeaderAvatar(name),
+        ),
+      );
+    }
+
+    if (_extras.avatarPath.startsWith('data:image/')) {
+      try {
+        final bytes = base64Decode(_extras.avatarPath.split(',').last);
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(16),
+          child: Image.memory(
+            bytes,
+            width: 68,
+            height: 68,
+            fit: BoxFit.cover,
+          ),
+        );
+      } catch (_) {}
+    }
+
+    if (!kIsWeb && _extras.avatarPath.isNotEmpty) {
+      final file = File(_extras.avatarPath);
+      if (file.existsSync()) {
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(16),
+          child: Image.file(
+            file,
+            width: 68,
+            height: 68,
+            fit: BoxFit.cover,
+          ),
+        );
+      }
+    }
+
+    return _buildInitialHeaderAvatar(name);
   }
 
   Widget _buildSectionHeader(String title) {
@@ -1766,6 +1590,222 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ? AppColors.darkTextSecondary
                     : AppColors.lightTextMuted),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ChangePasswordSheet extends StatefulWidget {
+  final String email;
+  final bool isEn;
+
+  const _ChangePasswordSheet({
+    required this.email,
+    required this.isEn,
+  });
+
+  @override
+  State<_ChangePasswordSheet> createState() => _ChangePasswordSheetState();
+}
+
+class _ChangePasswordSheetState extends State<_ChangePasswordSheet> {
+  final _currentPwdCtrl = TextEditingController();
+  final _newPwdCtrl = TextEditingController();
+  final _confirmPwdCtrl = TextEditingController();
+  bool _obscureCurrent = true;
+  bool _obscureNew = true;
+  bool _isSaving = false;
+  String? _errorMsg;
+
+  @override
+  void dispose() {
+    _currentPwdCtrl.dispose();
+    _newPwdCtrl.dispose();
+    _confirmPwdCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final cur = _currentPwdCtrl.text;
+    final nw = _newPwdCtrl.text;
+    final cf = _confirmPwdCtrl.text;
+
+    if (cur.isEmpty) {
+      setState(() => _errorMsg = 'Masukkan kata sandi saat ini.');
+      return;
+    }
+    final pwdErr = PasswordValidator.validate(nw);
+    if (pwdErr != null) {
+      setState(() => _errorMsg = pwdErr);
+      return;
+    }
+    if (nw != cf) {
+      setState(() => _errorMsg = 'Konfirmasi password baru tidak cocok.');
+      return;
+    }
+
+    setState(() {
+      _isSaving = true;
+      _errorMsg = null;
+    });
+
+    const repo = AuthRepository();
+    final err = await repo.changePassword(
+      email: widget.email,
+      currentPassword: cur,
+      newPassword: nw,
+    );
+    if (!mounted) return;
+    if (err != null) {
+      setState(() {
+        _isSaving = false;
+        _errorMsg = err;
+      });
+      return;
+    }
+
+    FocusScope.of(context).unfocus();
+    Navigator.pop(context, true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.only(
+        left: 20,
+        right: 20,
+        top: 20,
+        bottom: MediaQuery.of(context).viewInsets.bottom + 24,
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  widget.isEn ? 'Password & Security' : 'Password & Keamanan',
+                  style: AppTextStyles.h3.copyWith(fontSize: 17),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close_rounded, size: 20),
+                  onPressed: () {
+                    FocusScope.of(context).unfocus();
+                    Navigator.pop(context);
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Text(
+              widget.isEn ? 'Change Account Password' : 'Ubah Password Akun',
+              style: AppTextStyles.bodyMedium.copyWith(
+                fontWeight: FontWeight.w700,
+                fontSize: 13.5,
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _currentPwdCtrl,
+              obscureText: _obscureCurrent,
+              onChanged: (_) => setState(() => _errorMsg = null),
+              decoration: InputDecoration(
+                labelText:
+                    widget.isEn ? 'Current Password' : 'Password Saat Ini',
+                suffixIcon: IconButton(
+                  icon: Icon(
+                    _obscureCurrent
+                        ? Icons.visibility_off_outlined
+                        : Icons.visibility_outlined,
+                    size: 18,
+                  ),
+                  onPressed: () =>
+                      setState(() => _obscureCurrent = !_obscureCurrent),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _newPwdCtrl,
+              obscureText: _obscureNew,
+              onChanged: (_) => setState(() => _errorMsg = null),
+              decoration: InputDecoration(
+                labelText: widget.isEn ? 'New Password' : 'Password Baru',
+                suffixIcon: IconButton(
+                  icon: Icon(
+                    _obscureNew
+                        ? Icons.visibility_off_outlined
+                        : Icons.visibility_outlined,
+                    size: 18,
+                  ),
+                  onPressed: () => setState(() => _obscureNew = !_obscureNew),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            PasswordRequirementsChecklist(
+              password: _newPwdCtrl.text,
+              isEn: widget.isEn,
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _confirmPwdCtrl,
+              obscureText: _obscureNew,
+              onChanged: (_) => setState(() => _errorMsg = null),
+              decoration: InputDecoration(
+                labelText: widget.isEn
+                    ? 'Confirm New Password'
+                    : 'Konfirmasi Password Baru',
+              ),
+            ),
+            if (_errorMsg != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                _errorMsg!,
+                style: const TextStyle(
+                  color: AppColors.danger,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+            const SizedBox(height: 18),
+            SizedBox(
+              width: double.infinity,
+              height: 48,
+              child: ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.primary,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                onPressed: _isSaving ? null : _submit,
+                child: _isSaving
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : Text(
+                        widget.isEn
+                            ? 'Update Password'
+                            : 'Simpan Password Baru',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 14,
+                        ),
+                      ),
+              ),
+            ),
+          ],
         ),
       ),
     );

@@ -1,16 +1,15 @@
 import 'package:flutter/material.dart';
 
-import 'package:provider/provider.dart';
-
 import '../../core/app_colors.dart';
 import '../../core/app_routes.dart';
 import '../../core/app_text_styles.dart';
-import '../../data/app_database.dart';
+import '../../core/password_validator.dart';
 import '../../data/auth_repository.dart';
 import '../../data/token_store.dart';
 import '../../widgets/app_modal_dialog.dart';
 import '../../widgets/auth_scaffold.dart';
 import '../../widgets/custom_text_field.dart';
+import '../../widgets/password_requirements_checklist.dart';
 import '../../widgets/primary_button.dart';
 
 class ResetPasswordScreen extends StatefulWidget {
@@ -21,9 +20,6 @@ class ResetPasswordScreen extends StatefulWidget {
 }
 
 class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
-  // Minimal 1 angka ATAU 1 simbol (sesuai teks di desain).
-  static final RegExp _numberOrSymbol = RegExp(r'[0-9]|[^A-Za-z0-9\s]');
-
   final TextEditingController _newController = TextEditingController();
   final TextEditingController _confirmController = TextEditingController();
 
@@ -40,12 +36,7 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
     super.dispose();
   }
 
-  String? _validateNew(String v) {
-    if (v.isEmpty) return 'Password baru wajib diisi';
-    if (v.length < 8) return 'Minimal 8 karakter';
-    if (!_numberOrSymbol.hasMatch(v)) return 'Harus mengandung angka atau simbol';
-    return null;
-  }
+  String? _validateNew(String v) => PasswordValidator.validate(v);
 
   String? _validateConfirm(String v) {
     if (v.isEmpty) return 'Konfirmasi password wajib diisi';
@@ -77,22 +68,35 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
 
     setState(() => _isLoading = true);
 
-    // Ambil email dari arguments rute (atau sesi tersimpan/default)
+    // Ambil email dari arguments rute (atau sesi tersimpan)
     final args = ModalRoute.of(context)?.settings.arguments;
     final email = (args is String && args.isNotEmpty)
         ? args.trim()
-        : (await TokenStore.readSessionEmail() ?? 'abdurrahim@student.ub.ac.id');
+        : (await TokenStore.readSessionEmail() ?? '');
+    if (email.isEmpty) {
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _newError = 'Email akun tidak ditemukan. Ulangi proses lupa sandi.';
+      });
+      return;
+    }
 
-    // Simpan password baru ke Drift SQLite & Secure Storage
+    // Simpan password baru ke server MySQL lewat OTP
     if (!mounted) return;
-    final repo = AuthRepository(context.read<AppDb>());
-    await repo.resetPassword(
+    const repo = AuthRepository();
+    final apiError = await repo.resetPassword(
       email: email,
       newPassword: _newController.text,
     );
 
     if (!mounted) return;
     setState(() => _isLoading = false);
+
+    if (apiError != null) {
+      setState(() => _newError = apiError);
+      return;
+    }
 
     AppModalDialog.showPasswordResetSuccess(
       context,
@@ -139,9 +143,9 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
               _obscureNew,
               () => setState(() => _obscureNew = !_obscureNew),
             ),
-            onChanged: (_) {
-              if (_newError != null) setState(() => _newError = null);
-            },
+            onChanged: (_) => setState(() {
+              _newError = null;
+            }),
           ),
           AuthFieldError(_newError),
           const SizedBox(height: 16),
@@ -159,13 +163,9 @@ class _ResetPasswordScreenState extends State<ResetPasswordScreen> {
             },
           ),
           AuthFieldError(_confirmError),
-          const SizedBox(height: 10),
-          Text(
-            '• Minimum 8 characters  • At least one number or symbol',
-            style: AppTextStyles.bodySmall.copyWith(
-              color: AppColors.textSecondary,
-              fontSize: 10.5,
-            ),
+          const SizedBox(height: 12),
+          PasswordRequirementsChecklist(
+            password: _newController.text,
           ),
           const SizedBox(height: 20),
           PrimaryButton(

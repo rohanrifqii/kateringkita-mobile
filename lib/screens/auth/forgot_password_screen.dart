@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../core/app_colors.dart';
 import '../../core/app_routes.dart';
 import '../../core/app_text_styles.dart';
+import '../../data/auth_repository.dart';
 import '../../widgets/auth_scaffold.dart';
 import '../../widgets/custom_text_field.dart';
 import '../../widgets/primary_button.dart';
@@ -44,10 +45,16 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
     }
 
     setState(() => _isLoading = true);
-    // Dummy: simulasi request ke backend (diganti API saat UAS).
-    await Future<void>.delayed(const Duration(milliseconds: 900));
+    final apiError = await AuthRepository.requestPasswordResetOtp(
+      _emailController.text.trim(),
+    );
     if (!mounted) return;
     setState(() => _isLoading = false);
+
+    if (apiError != null) {
+      setState(() => _emailError = apiError);
+      return;
+    }
 
     Navigator.pushNamed(
       context,

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../core/app_colors.dart';
 import '../../core/app_routes.dart';
 import '../../core/app_text_styles.dart';
+import '../../data/auth_repository.dart';
 import '../../widgets/auth_scaffold.dart';
 import '../../widgets/otp_input.dart';
 import '../../widgets/primary_button.dart';
@@ -29,10 +30,20 @@ class _VerifyCodeScreenState extends State<VerifyCodeScreen> {
     }
 
     setState(() => _isLoading = true);
-    // Dummy: kode 6 digit apa pun dianggap valid (validasi asli di UAS).
-    await Future<void>.delayed(const Duration(milliseconds: 800));
+    final apiError = await AuthRepository.verifyPasswordResetOtp(
+      email: email,
+      code: _code,
+    );
     if (!mounted) return;
     setState(() => _isLoading = false);
+
+    if (apiError != null) {
+      setState(() => _hasError = true);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(apiError)),
+      );
+      return;
+    }
 
     Navigator.pushNamed(context, AppRoutes.resetPassword, arguments: email);
   }

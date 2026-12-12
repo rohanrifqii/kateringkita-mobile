@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
 import '../../core/app_colors.dart';
 import '../../core/app_routes.dart';
 import '../../core/app_text_styles.dart';
-import '../../data/app_database.dart';
+import '../../core/password_validator.dart';
 import '../../data/auth_repository.dart';
+import '../../data/onboarding_tour_store.dart';
 import '../../widgets/custom_text_field.dart';
+import '../../widgets/password_requirements_checklist.dart';
 import '../../widgets/primary_button.dart';
 
 class SignUpScreen extends StatefulWidget {
@@ -35,7 +36,9 @@ class _SignUpScreenState extends State<SignUpScreen> {
   }
 
   void _showMessage(String msg) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(msg)));
   }
 
   Future<void> _onSignUp() async {
@@ -52,13 +55,14 @@ class _SignUpScreenState extends State<SignUpScreen> {
       _showMessage('Format email tidak valid.');
       return;
     }
-    if (password.length < 6) {
-      _showMessage('Password minimal 6 karakter.');
+    final passwordError = PasswordValidator.validate(password);
+    if (passwordError != null) {
+      _showMessage(passwordError);
       return;
     }
 
     setState(() => _loading = true);
-    final repo = AuthRepository(context.read<AppDb>());
+    const repo = AuthRepository();
     final error = await repo.register(
       fullName: name,
       email: email,
@@ -72,6 +76,8 @@ class _SignUpScreenState extends State<SignUpScreen> {
       _showMessage(error);
       return;
     }
+    await OnboardingTourStore.markPendingForNewUser(email);
+    if (!mounted) return;
     _showMessage('Akun berhasil dibuat! Silakan login.');
     // Ke halaman Login (bukan dashboard), email langsung terisi.
     Navigator.pushNamedAndRemoveUntil(
@@ -131,6 +137,7 @@ class _SignUpScreenState extends State<SignUpScreen> {
                 hint: 'Buat kata sandi aman',
                 controller: _passwordController,
                 obscureText: _obscurePassword,
+                onChanged: (_) => setState(() {}),
                 suffixIcon: IconButton(
                   icon: Icon(
                     _obscurePassword ? Icons.visibility_off_outlined : Icons.visibility_outlined,
@@ -144,17 +151,22 @@ class _SignUpScreenState extends State<SignUpScreen> {
                   },
                 ),
               ),
+              const SizedBox(height: 10),
+              PasswordRequirementsChecklist(
+                password: _passwordController.text,
+              ),
               const SizedBox(height: 20),
               // Terms & Conditions Checkbox
-              Row(
-                children: [
-                  GestureDetector(
-                    onTap: () {
-                      setState(() {
-                        _agreeToTerms = !_agreeToTerms;
-                      });
-                    },
-                    child: Container(
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  setState(() {
+                    _agreeToTerms = !_agreeToTerms;
+                  });
+                },
+                child: Row(
+                  children: [
+                    Container(
                       width: 22,
                       height: 22,
                       decoration: BoxDecoration(
@@ -169,18 +181,18 @@ class _SignUpScreenState extends State<SignUpScreen> {
                           ? const Icon(Icons.check, size: 16, color: Colors.white)
                           : null,
                     ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      'I agree to Terms & Conditions',
-                      style: AppTextStyles.bodyMedium.copyWith(
-                        fontSize: 13,
-                        color: AppColors.textPrimary,
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'I agree to Terms & Conditions',
+                        style: AppTextStyles.bodyMedium.copyWith(
+                          fontSize: 13,
+                          color: AppColors.textPrimary,
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
               const SizedBox(height: 28),
               // Sign Up Button
@@ -220,19 +232,7 @@ class _SignUpScreenState extends State<SignUpScreen> {
                   ),
                 ),
               ),
-              const SizedBox(height: 36),
-              // Home Indicator
-              Center(
-                child: Container(
-                  width: 134,
-                  height: 5,
-                  decoration: BoxDecoration(
-                    color: AppColors.textPrimary,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 24),
             ],
           ),
         ),
