@@ -1,18 +1,18 @@
+// halaman buat milih titik lokasi pengiriman di peta OpenStreetMap
+// bisa tap peta langsung, cari alamat online, deteksi GPS HP, atau pilih alamat tersimpan & riwayat
 import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
-import 'package:provider/provider.dart';
 
 import '../../core/app_colors.dart';
 import '../../core/app_text_styles.dart';
-import '../../data/app_database.dart';
 import '../../data/auth_repository.dart';
 import '../../data/settings_store.dart';
 import '../../services/map_service.dart';
 
-/// Model data lokasi pengantaran pesanan lengkap dengan koordinat LatLng
+// model data lokasi pengantaran (nama tempat, alamat lengkap, jarak, sama koordinat lat-lng)
 class DeliveryLocation {
   final String id;
   final String name;
@@ -36,8 +36,10 @@ class DeliveryLocation {
     this.isSaved = false,
   });
 
+  // getter praktis biar koordinat langsung siap dipakai flutter_map
   LatLng get latLng => LatLng(latitude, longitude);
 
+  // duplikat objek lokasi sambil ubah beberapa field tertentu doang
   DeliveryLocation copyWith({
     String? id,
     String? name,
@@ -62,6 +64,7 @@ class DeliveryLocation {
     );
   }
 
+  // ubah model ini jadi format penyimpanan lokal buat dimasukin ke SettingsStore
   StoredLocationEntry toStoredEntry({String updatedAt = 'Baru saja'}) {
     return StoredLocationEntry(
       id: id,
@@ -76,6 +79,7 @@ class DeliveryLocation {
     );
   }
 
+  // kebalikannya: ubah data mentah dari penyimpanan lokal balik jadi DeliveryLocation
   factory DeliveryLocation.fromStoredEntry(
     StoredLocationEntry entry, {
     bool isSaved = false,
@@ -94,7 +98,7 @@ class DeliveryLocation {
   }
 }
 
-/// Halaman Pemilihan Lokasi Pengantaran berbasis OpenStreetMap Resmi (100% Gratis Tanpa API Key)
+// halaman utama picker lokasi pakai OpenStreetMap (gratis, gak butuh API key Google Maps)
 class LocationPickerScreen extends StatefulWidget {
   final String? currentLocationName;
   final double? initialLat;
@@ -107,15 +111,19 @@ class LocationPickerScreen extends StatefulWidget {
     this.initialLng,
   });
 
+  // sambungin widget ini ke state-nya
   @override
   State<LocationPickerScreen> createState() => _LocationPickerScreenState();
 }
 
+// state pengatur peta, pencarian, GPS, animasi pin, dan daftar alamat
 class _LocationPickerScreenState extends State<LocationPickerScreen>
     with SingleTickerProviderStateMixin {
+  // controller buat gerakin kamera peta sama baca teks di search bar
   final MapController _mapController = MapController();
   final TextEditingController _searchController = TextEditingController();
 
+  // flag status UI (loading GPS, reverse geocode, search online, expand peta, layer peta, zoom)
   String _searchQuery = '';
   bool _isLocatingGps = false;
   bool _isReverseGeocoding = false;
@@ -125,21 +133,26 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
   bool _isInitialized = false;
   double _currentZoom = 16.0;
 
+  // data penerima default dari profil user yang lagi login
   String _userName = 'Pengguna';
   String _userPhone = '';
 
+  // timer debounce search + penampung hasil cari online, alamat favorit, dan riwayat
   Timer? _searchDebounce;
   List<DeliveryLocation> _onlineSearchResults = [];
   List<DeliveryLocation> _savedAddresses = [];
   List<DeliveryLocation> _locationHistory = [];
 
+  // lokasi yang lagi kepilih sekarang + controller animasi denyut pin merah
   late DeliveryLocation _selectedLocation;
   late AnimationController _pulseController;
   late Animation<double> _pulseAnimation;
 
+  // jalan sekali pas halaman pertama dibuka: siapin animasi pin, koordinat awal, lalu load data user
   @override
   void initState() {
     super.initState();
+    // bikin pin peta berdenyut pelan bolak-balik biar kelihatan aktif
     _pulseController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1200),
@@ -149,10 +162,12 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
       CurvedAnimation(parent: _pulseController, curve: Curves.easeInOut),
     );
 
+    // pakai koordinat kiriman halaman sebelumnya, kalau kosong pakai default Malang
     final initLat = widget.initialLat ?? SettingsStore.defaultLat;
     final initLng = widget.initialLng ?? SettingsStore.defaultLng;
     final initPos = LatLng(initLat, initLng);
 
+    // isi lokasi sementara dulu sebelum data asli dari storage/geocoding selesai dimuat
     _selectedLocation = DeliveryLocation(
       id: 'initial_pin',
       name: (widget.currentLocationName != null &&
@@ -169,24 +184,26 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
     _initializeUserLocationData();
   }
 
+  // ambil profil user, alamat tersimpan, riwayat, dan lokasi terakhir dari DB & storage lokal
   Future<void> _initializeUserLocationData() async {
-    // 1. Muat profil user yang sedang login
+    // 1. ambil nama & nomor HP user yang lagi login (kalau gagal biarin pakai default)
     try {
-      final db = context.read<AppDb>();
-      final user = await AuthRepository(db).currentUser();
+      final user = await const AuthRepository().currentUser();
       if (user != null) {
         _userName = user.fullName;
         _userPhone = user.phone;
       }
     } catch (_) {}
 
-    // 2. Muat alamat tersimpan & riwayat lokasi khusus akun user ini
+    // 2. cek apakah user udah pernah set lokasi, sekalian load alamat favorit & riwayatnya
     final hasSetLoc = await SettingsStore.hasUserSetLocation();
     final savedEntries = await SettingsStore.loadSavedAddresses();
     final historyEntries = await SettingsStore.loadLocationHistory();
 
+    // jaga-jaga kalau halaman udah keburu ditutup pas await kelar
     if (!mounted) return;
 
+    // simpan hasil load ke state biar UI langsung update
     setState(() {
       _savedAddresses = savedEntries
           .map((e) => DeliveryLocation.fromStoredEntry(e, isSaved: true))
@@ -197,6 +214,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
       _isInitialized = true;
     });
 
+    // kalau user udah pernah nyimpan titik lokasi, langsung pakai titik itu dan geser petanya
     if (hasSetLoc) {
       final savedName = await SettingsStore.loadMeetingPoint();
       final savedAddr = await SettingsStore.loadMeetingAddress();
@@ -213,15 +231,17 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
           longitude: lng,
         );
       });
+      // pindahin kamera peta ke koordinat tersimpan (try-catch biar aman kalau map belum siap render)
       try {
         _mapController.move(pos, _currentZoom);
       } catch (_) {}
     } else {
-      // Jika akun baru / belum pernah atur lokasi, lakukan reverse geocode pada titik awal peta
+      // kalau akun baru / belum pernah pilih lokasi, ubah koordinat awal jadi nama jalan (reverse geocode)
       _reverseGeocodePin(_selectedLocation.latLng, moveCamera: false);
     }
   }
 
+  // beresin timer dan semua controller pas halaman ditutup biar gak bocor memori
   @override
   void dispose() {
     _searchDebounce?.cancel();
@@ -231,8 +251,10 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
     super.dispose();
   }
 
+  // dipanggil tiap kali user ngetik di search bar
   void _onSearchChanged(String val) {
     final trimmed = val.trim();
+    // update teks pencarian; kalau kosong langsung bersihin hasil & matiin loading
     setState(() {
       _searchQuery = trimmed;
       if (trimmed.isEmpty) {
@@ -241,12 +263,16 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
       }
     });
 
+    // batalkan timer sebelumnya biar request lama gak ikut jalan
     _searchDebounce?.cancel();
+    // minimal 2 huruf baru cari ke API biar hasilnya gak ngawur
     if (trimmed.length >= 2) {
       setState(() => _isSearchingOnline = true);
+      // debounce 400ms: nunggu user berhenti ngetik bentar baru nembak API biar gak spam
       _searchDebounce = Timer(const Duration(milliseconds: 400), () async {
         final places = await MapService.searchMalangPlaces(trimmed);
         if (!mounted) return;
+        // ubah hasil pencarian dari MapService jadi list DeliveryLocation
         setState(() {
           _isSearchingOnline = false;
           _onlineSearchResults = places
@@ -266,8 +292,9 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
     }
   }
 
-  /// Pindahkan kamera peta ke lokasi tertentu & perbarui pilihan aktif
+  // arahin kamera peta ke lokasi yang dipilih user & jadikan pilihan aktif
   void _focusLocationOnMap(DeliveryLocation location, {double zoom = 16.5}) {
+    // turunin keyboard biar peta kelihatan lega
     FocusScope.of(context).unfocus();
     setState(() {
       _selectedLocation = location.copyWith(
@@ -275,18 +302,21 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
       );
       _currentZoom = zoom;
     });
+    // geser peta ke titik lokasi terpilih
     try {
       _mapController.move(location.latLng, zoom);
     } catch (_) {}
   }
 
-  /// Saat user tap titik di peta secara langsung, pindahkan pin & jalankan Reverse Geocoding OSM
+  // pas user ketuk titik mana aja di peta, langsung pindahin pin & cari nama jalannya
   Future<void> _onMapTapped(TapPosition tapPosition, LatLng point) async {
     FocusScope.of(context).unfocus();
     await _reverseGeocodePin(point, moveCamera: true);
   }
 
+  // ubah koordinat lat-lng jadi nama tempat & alamat yang bisa dibaca manusia (reverse geocoding)
   Future<void> _reverseGeocodePin(LatLng point, {bool moveCamera = true}) async {
+    // tampilkan status loading & koordinat mentah dulu sambil nunggu respon API
     setState(() {
       _isReverseGeocoding = true;
       _selectedLocation = DeliveryLocation(
@@ -300,15 +330,18 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
       );
     });
 
+    // kalau diminta geser kamera, arahin peta ke titik pin yang baru
     if (moveCamera) {
       try {
         _mapController.move(point, _currentZoom);
       } catch (_) {}
     }
 
+    // panggil API reverse geocoding buat dapetin nama jalan aslinya
     final place = await MapService.reverseGeocode(point);
     if (!mounted) return;
 
+    // matiin loading dan tempel nama tempat & alamat hasil geocoding
     setState(() {
       _isReverseGeocoding = false;
       _selectedLocation = DeliveryLocation(
@@ -322,12 +355,14 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
     });
   }
 
-  /// Konfirmasi lokasi terpilih, simpan ke SettingsStore (beserta update riwayat jika sudah > 1 lokasi), dan kembali
+  // simpan lokasi terpilih ke storage lokal lalu balikin datanya ke halaman checkout/sebelumnya
   Future<void> _confirmAndReturnLocation(DeliveryLocation location) async {
+    // kalau nama tempatnya masih "Memuat...", ganti nama fallback biar gak aneh di checkout
     final finalName =
         location.name.startsWith('Memuat') ? 'Titik Pin Malang' : location.name;
     final cleanLocation = location.copyWith(name: finalName);
 
+    // simpan titik lokasi aktif ke SettingsStore (otomatis sekalian nyatet ke riwayat)
     await SettingsStore.saveMeetingPoint(
       cleanLocation.name,
       fullAddress: cleanLocation.fullAddress,
@@ -336,19 +371,22 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
       distance: cleanLocation.distance,
     );
     if (!mounted) return;
+    // tutup halaman ini sambil ngirim balik lokasi yang dipilih
     Navigator.pop(context, cleanLocation);
   }
 
-  /// Deteksi lokasi GPS dari perangkat
+  // minta izin & deteksi lokasi GPS HP user sekarang, lalu ubah ke alamat
   Future<void> _detectCurrentLocation() async {
     setState(() => _isLocatingGps = true);
 
+    // ambil koordinat GPS (atau fallback Malang kalau GPS mati/ditolak) terus reverse geocode
     final (gpsPoint, isRealDeviceGps) =
         await MapService.detectUserGpsLocation();
     final geocoded = await MapService.reverseGeocode(gpsPoint);
 
     if (!mounted) return;
 
+    // bungkus hasil GPS jadi objek DeliveryLocation
     final resolvedLocation = DeliveryLocation(
       id: 'gps_${DateTime.now().millisecondsSinceEpoch}',
       name: geocoded.title,
@@ -360,6 +398,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
       phone: _userPhone,
     );
 
+    // matiin loading GPS, set lokasi terpilih, dan zoom dekat ke titiknya
     setState(() {
       _isLocatingGps = false;
       _selectedLocation = resolvedLocation;
@@ -370,6 +409,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
       _mapController.move(gpsPoint, 17.0);
     } catch (_) {}
 
+    // kasih notif SnackBar biar user tahu GPS-nya kedeteksi beneran atau cuma fallback
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Row(
@@ -397,7 +437,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
     );
   }
 
-  /// Hapus satu item dari Riwayat Lokasi
+  // hapus satu item dari daftar riwayat lokasi lalu refresh list-nya
   Future<void> _deleteHistoryItem(String id) async {
     await SettingsStore.deleteHistoryEntry(id);
     final updated = await SettingsStore.loadLocationHistory();
@@ -409,7 +449,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
     });
   }
 
-  /// Hapus semua Riwayat Lokasi
+  // hapus seluruh riwayat lokasi sekaligus
   Future<void> _clearAllHistory() async {
     await SettingsStore.clearLocationHistory();
     if (!mounted) return;
@@ -418,7 +458,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
     });
   }
 
-  /// Hapus alamat tersimpan
+  // hapus satu alamat favorit dari list lokal lalu timpa ulang di storage
   Future<void> _deleteSavedAddress(String id) async {
     setState(() {
       _savedAddresses.removeWhere((e) => e.id == id);
@@ -428,8 +468,9 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
     );
   }
 
-  /// Modal Tambah Alamat Favorit (menyimpan titik pin peta yang sedang aktif)
+  // buka bottom sheet buat nyimpan titik pin aktif sekarang ke daftar alamat favorit
   void _showAddAddressSheet() {
+    // isi otomatis input nama & alamat pakai data pin yang lagi aktif
     final nameCtrl = TextEditingController(
       text: _selectedLocation.name.startsWith('Memuat')
           ? ''
@@ -448,6 +489,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) {
+        // padding bawah ikut tinggi keyboard (viewInsets.bottom) biar form gak ketutup
         return Padding(
           padding: EdgeInsets.only(
             left: 20,
@@ -459,6 +501,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              // header modal + tombol tutup (X)
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
@@ -472,10 +515,12 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                   ),
                   IconButton(
                     icon: const Icon(Icons.close_rounded, size: 20),
+                    // tutup bottom sheet
                     onPressed: () => Navigator.pop(ctx),
                   ),
                 ],
               ),
+              // badge info koordinat pin yang bakal disimpan
               Container(
                 margin: const EdgeInsets.only(bottom: 12),
                 padding:
@@ -508,6 +553,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                   ],
                 ),
               ),
+              // input label/nama tempat (misal: Kos Dinoyo)
               TextField(
                 controller: nameCtrl,
                 decoration: const InputDecoration(
@@ -516,6 +562,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                 ),
               ),
               const SizedBox(height: 12),
+              // input detail alamat lengkap
               TextField(
                 controller: addressCtrl,
                 maxLines: 2,
@@ -525,6 +572,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                 ),
               ),
               const SizedBox(height: 12),
+              // input patokan opsional buat bantu kurir nemuin lokasi
               TextField(
                 controller: noteCtrl,
                 decoration: const InputDecoration(
@@ -533,6 +581,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                 ),
               ),
               const SizedBox(height: 20),
+              // tombol simpan alamat favorit baru
               SizedBox(
                 width: double.infinity,
                 height: 48,
@@ -543,11 +592,13 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                       borderRadius: BorderRadius.circular(12),
                     ),
                   ),
+                  // validasi nama & alamat gak boleh kosong, lalu simpan ke list & SettingsStore
                   onPressed: () async {
                     final name = nameCtrl.text.trim();
                     final addr = addressCtrl.text.trim();
                     final note = noteCtrl.text.trim();
                     if (name.isNotEmpty && addr.isNotEmpty) {
+                      // kalau ada patokan, tempelin di belakang alamat lengkap
                       final fullAddrWithNote =
                           note.isNotEmpty ? '$addr (Patokan: $note)' : addr;
                       final newLoc = DeliveryLocation(
@@ -562,10 +613,12 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                         phone: _userPhone.isNotEmpty ? _userPhone : null,
                         isSaved: true,
                       );
+                      // masukin ke urutan paling atas & langsung pilih alamat baru ini
                       setState(() {
                         _savedAddresses.insert(0, newLoc);
                         _selectedLocation = newLoc;
                       });
+                      // simpan permanen ke storage lokal
                       await SettingsStore.saveAddressBook(
                         _savedAddresses.map((e) => e.toStoredEntry()).toList(),
                       );
@@ -590,14 +643,17 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
     );
   }
 
+  // susun tampilan utama halaman: appBar search, peta interaktif, list alamat, dan tombol konfirmasi bawah
   @override
   Widget build(BuildContext context) {
+    // cek apakah titik pin masuk zona gratis ongkir & hitung estimasi waktu antar
     final isFreeOngkir =
         MapService.isWithinFreeDeliveryZone(_selectedLocation.latLng);
     final eta = MapService.estimateEta(_selectedLocation.latLng);
 
     return Scaffold(
       backgroundColor: AppColors.background,
+      // header custom berisi tombol back sama kolom pencarian alamat
       appBar: PreferredSize(
         preferredSize: const Size.fromHeight(64),
         child: SafeArea(
@@ -613,6 +669,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
             ),
             child: Row(
               children: [
+                // tombol balik tanpa milih lokasi baru
                 IconButton(
                   icon: const Icon(
                     Icons.arrow_back_rounded,
@@ -621,6 +678,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                   onPressed: () => Navigator.pop(context),
                 ),
                 const SizedBox(width: 4),
+                // kotak search bar cari alamat Malang
                 Expanded(
                   child: Container(
                     height: 42,
@@ -662,6 +720,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                             ),
                           ),
                         ),
+                        // spinner kecil kalau lagi nunggu hasil search API
                         if (_isSearchingOnline)
                           const Padding(
                             padding: EdgeInsets.only(right: 6),
@@ -674,6 +733,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                               ),
                             ),
                           ),
+                        // kalau ada teks, munculin tombol X buat bersihin search; kalau kosong tampil ikon peta
                         if (_searchQuery.isNotEmpty)
                           GestureDetector(
                             onTap: () {
@@ -701,14 +761,15 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
           ),
         ),
       ),
+      // konten utama bisa discroll: banner panduan, peta, dan daftar alamat/hasil cari
       body: SingleChildScrollView(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Banner Panduan Pin Lokasi
+            // banner kuning petunjuk cara pilih titik di peta
             _buildWarningBanner(),
 
-            // Kartu Peta Interaktif OpenStreetMap Resmi (Berwarna Penuh, Tanpa Vendor)
+            // kartu peta OpenStreetMap + detail alamat pin + tombol GPS Saya
             _buildInteractiveMapCard(
               isFreeOngkir: isFreeOngkir,
               eta: eta,
@@ -716,22 +777,23 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
 
             const SizedBox(height: 14),
 
-            // Jika user sedang mengetik di kolom pencarian -> Tampilkan Hasil Pencarian OpenStreetMap
+            // kalau lagi ngetik di search bar tampilkan hasil pencarian; kalau gak, tampilkan favorit & riwayat
             if (_searchQuery.isNotEmpty) ...[
               _buildSearchResultsSection(),
               const SizedBox(height: 24),
             ] else ...[
-              // Bagian Alamat Tersimpan (hanya tampil jika user pernah simpan atau tombol tambah)
+              // daftar alamat favorit yang disimpan user
               _buildSavedAddressSection(),
               const SizedBox(height: 16),
 
-              // Bagian Riwayat Lokasi (Kosong untuk akun baru / baru 1 lokasi)
+              // riwayat lokasi yang pernah dipakai sebelumnya
               _buildLocationHistorySection(),
               const SizedBox(height: 24),
             ],
           ],
         ),
       ),
+      // bar bawah berisi tombol final buat konfirmasi & pakai titik lokasi ini
       bottomNavigationBar: Container(
         decoration: BoxDecoration(
           color: AppColors.surface,
@@ -762,6 +824,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                   ),
                   elevation: 0,
                 ),
+                // tombol dimatiin sementara pas lagi reverse geocoding biar gak kirim alamat kosong
                 onPressed: _isReverseGeocoding
                     ? null
                     : () => _confirmAndReturnLocation(_selectedLocation),
@@ -786,8 +849,9 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
     );
   }
 
-  // ---------- Widgets ----------
+  // ---------- Komponen UI ----------
 
+  // banner kuning singkat di atas peta biar user paham cara milih titik
   Widget _buildWarningBanner() {
     return Container(
       width: double.infinity,
@@ -824,10 +888,12 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
     );
   }
 
+  // kartu utama isi peta OpenStreetMap, pin marker, tombol kontrol peta, info alamat aktif & tombol GPS
   Widget _buildInteractiveMapCard({
     required bool isFreeOngkir,
     required String eta,
   }) {
+    // tinggi peta bisa melar pas tombol fullscreen ditekan
     final mapHeight = _isMapExpanded ? 400.0 : 255.0;
 
     return Container(
@@ -846,7 +912,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
       ),
       child: Column(
         children: [
-          // 1. Peta Interaktif OpenStreetMap Resmi (Berwarna & Tanpa Watermark API Key)
+          // 1. area peta interaktif (pakai AnimatedContainer biar transisi expand/shrink mulus)
           ClipRRect(
             borderRadius: const BorderRadius.vertical(top: Radius.circular(15)),
             child: AnimatedContainer(
@@ -856,6 +922,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
               width: double.infinity,
               child: Stack(
                 children: [
+                  // widget peta utama dari package flutter_map
                   FlutterMap(
                     mapController: _mapController,
                     options: MapOptions(
@@ -864,15 +931,17 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                       minZoom: 12.0,
                       maxZoom: 19.0,
                       onTap: _onMapTapped,
+                      // simpan level zoom terbaru tiap user pinch/zoom manual
                       onPositionChanged: (camera, hasGesture) {
                         _currentZoom = camera.zoom;
                       },
+                      // matiin fitur putar peta biar user gak pusing utara-selatannya kebalik
                       interactionOptions: const InteractionOptions(
                         flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
                       ),
                     ),
                     children: [
-                      // Layer Tile OpenStreetMap Resmi (100% Gratis & Berwarna)
+                      // layer gambar ubin peta dari server OpenStreetMap (bisa ganti gaya standar/warm)
                       TileLayer(
                         urlTemplate: _useWarmOsmLayer
                             ? MapService.osmWarmTileUrl
@@ -881,7 +950,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                         maxNativeZoom: 19,
                       ),
 
-                      // Marker Tunggal: Titik Pin Lokasi User (Merah Berdenyut)
+                      // pin merah lokasi terpilih yang berdenyut pakai _pulseAnimation
                       MarkerLayer(
                         markers: [
                           Marker(
@@ -939,7 +1008,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                     ],
                   ),
 
-                  // Badge Kiri Atas: Info Zona Pengantaran
+                  // badge pojok kiri atas: kasih info masuk area gratis ongkir & estimasi waktu sampai
                   Positioned(
                     top: 10,
                     left: 10,
@@ -986,12 +1055,13 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                     ),
                   ),
 
-                  // Tombol Kontrol Kanan (Perbesar Peta, Ganti Gaya Peta, Zoom In, Zoom Out)
+                  // deretan tombol kontrol peta di kanan atas (expand, ganti tema peta, zoom in, zoom out)
                   Positioned(
                     top: 10,
                     right: 10,
                     child: Column(
                       children: [
+                        // toggle gedein / kecilin tinggi kotak peta
                         _buildMapFloatingButton(
                           icon: _isMapExpanded
                               ? Icons.fullscreen_exit_rounded
@@ -1003,6 +1073,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                               setState(() => _isMapExpanded = !_isMapExpanded),
                         ),
                         const SizedBox(height: 6),
+                        // ganti layer ubin peta antara OSM biasa vs OSM warna hangat
                         _buildMapFloatingButton(
                           icon: Icons.layers_outlined,
                           tooltip: 'Ganti Gaya Peta OSM',
@@ -1010,6 +1081,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                               () => _useWarmOsmLayer = !_useWarmOsmLayer),
                         ),
                         const SizedBox(height: 6),
+                        // tombol zoom in (dibatasi maksimal 19 biar tile gak pecah/kosong)
                         _buildMapFloatingButton(
                           icon: Icons.add_rounded,
                           tooltip: 'Perbesar (Zoom In)',
@@ -1022,6 +1094,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                           },
                         ),
                         const SizedBox(height: 6),
+                        // tombol zoom out (dibatasi minimal 12 biar gak kejauhan keluar Malang)
                         _buildMapFloatingButton(
                           icon: Icons.remove_rounded,
                           tooltip: 'Perkecil (Zoom Out)',
@@ -1037,7 +1110,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                     ),
                   ),
 
-                  // Atribusi OpenStreetMap di Kiri Bawah
+                  // kredit wajib OpenStreetMap di pojok kiri bawah
                   Positioned(
                     left: 8,
                     bottom: 6,
@@ -1065,7 +1138,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
             ),
           ),
 
-          // 2. Detail Alamat Aktif & Tombol "GPS Saya" (Tata Letak Lega Tanpa Terpotong)
+          // 2. panel bawah peta: nampilin alamat titik pin sekarang + tombol "GPS Saya"
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
             child: Column(
@@ -1074,6 +1147,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    // ikon pin merah, berubah jadi spinner pas lagi reverse geocoding
                     Container(
                       padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(
@@ -1096,6 +1170,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                             ),
                     ),
                     const SizedBox(width: 10),
+                    // teks nama tempat dan alamat lengkap pin yang sedang aktif
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1134,6 +1209,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                       ),
                     ),
                     const SizedBox(width: 8),
+                    // tombol deteksi GPS HP sekarang (di-disable sementara pas lagi nyari sinyal GPS)
                     InkWell(
                       onTap: _isLocatingGps ? null : _detectCurrentLocation,
                       borderRadius: BorderRadius.circular(10),
@@ -1150,6 +1226,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
+                            // ganti ikon GPS jadi spinner kalau lagi ngambil koordinat
                             if (_isLocatingGps)
                               const SizedBox(
                                 width: 13,
@@ -1190,6 +1267,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
     );
   }
 
+  // helper tombol bulat putih melayang buat kontrol peta (zoom, layer, fullscreen)
   Widget _buildMapFloatingButton({
     required IconData icon,
     required String tooltip,
@@ -1218,12 +1296,14 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
     );
   }
 
+  // bagian daftar alamat favorit + tombol buat nyimpan titik pin sekarang
   Widget _buildSavedAddressSection() {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // judul section + tombol "Simpan Pin Saat Ini" buat buka form bottom sheet
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
@@ -1263,6 +1343,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
             ],
           ),
           const SizedBox(height: 10),
+          // kalau belum punya alamat favorit, kasih kotak kosong berisi panduan
           if (_savedAddresses.isEmpty)
             Container(
               width: double.infinity,
@@ -1294,6 +1375,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
               ),
             )
           else
+            // looping semua alamat favorit; border disorot kalau lagi jadi lokasi terpilih
             for (final addr in _savedAddresses)
               Container(
                 margin: const EdgeInsets.only(bottom: 8),
@@ -1307,6 +1389,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                     width: _selectedLocation.id == addr.id ? 1.5 : 1,
                   ),
                 ),
+                // tap kartu langsung pindahin pin & kamera peta ke alamat ini
                 child: InkWell(
                   onTap: () => _focusLocationOnMap(addr),
                   borderRadius: BorderRadius.circular(12),
@@ -1350,6 +1433,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                           ),
                         ),
                         const SizedBox(width: 6),
+                        // tombol tong sampah buat hapus alamat tersimpan ini
                         IconButton(
                           padding: EdgeInsets.zero,
                           constraints: const BoxConstraints(),
@@ -1371,7 +1455,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
     );
   }
 
-  /// Bagian Riwayat Lokasi (Kosong jika akun baru / belum pernah atur lokasi / baru pakai 1 lokasi)
+  // bagian riwayat lokasi yang pernah dipakai user (kosong kalau akun baru)
   Widget _buildLocationHistorySection() {
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16),
@@ -1384,6 +1468,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // header riwayat + tombol "Hapus Semua" kalau ada isinya
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
@@ -1419,6 +1504,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
             ],
           ),
           const SizedBox(height: 10),
+          // tampilkan empty state kalau data belum selesai diload atau riwayat masih kosong
           if (!_isInitialized || _locationHistory.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 8),
@@ -1462,6 +1548,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
               ),
             )
           else
+            // daftar riwayat lokasi dipisah garis tipis (scroll-nya ngikut induk)
             ListView.separated(
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
@@ -1470,10 +1557,12 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                   Divider(height: 16, color: AppColors.cardBorder),
               itemBuilder: (context, index) {
                 final item = _locationHistory[index];
+                // tandain item kalau namanya cocok sama lokasi yang lagi kepilih
                 final isSelected = _selectedLocation.name.toLowerCase() ==
                     item.name.toLowerCase();
 
                 return InkWell(
+                  // tap item riwayat buat geser peta ke titik itu
                   onTap: () => _focusLocationOnMap(item),
                   borderRadius: BorderRadius.circular(8),
                   child: Padding(
@@ -1525,6 +1614,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                           ),
                         ),
                         const SizedBox(width: 8),
+                        // tombol X kecil buat hapus satu riwayat ini aja
                         IconButton(
                           padding: EdgeInsets.zero,
                           constraints: const BoxConstraints(),
@@ -1547,7 +1637,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
     );
   }
 
-  /// Bagian Hasil Pencarian Lokasi ketika user mengetik di Search Bar
+  // bagian hasil pencarian alamat online OSM (muncul otomatis pas user ngetik di search bar)
   Widget _buildSearchResultsSection() {
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16),
@@ -1560,6 +1650,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // header jumlah hasil pencarian yang ketemu
           Row(
             children: [
               const Icon(
@@ -1582,6 +1673,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
             ],
           ),
           const SizedBox(height: 10),
+          // 3 kondisi tampilan: masih loading / gak ketemu / ketemu daftar lokasi
           if (_isSearchingOnline)
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 20),
@@ -1593,6 +1685,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
               ),
             )
           else if (_onlineSearchResults.isEmpty)
+            // kalau pencarian gak nemu hasil, kasih opsi pakai nama ketikan user di koordinat pin saat ini
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 20),
               child: Center(
@@ -1611,6 +1704,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
                       ),
                     ),
                     const SizedBox(height: 12),
+                    // tombol fallback: tetap pakai teks pencarian user ditempelin ke titik pin sekarang
                     OutlinedButton.icon(
                       icon: const Icon(
                         Icons.add_location_alt_outlined,
@@ -1637,6 +1731,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen>
               ),
             )
           else
+            // daftar hasil pencarian dari OSM, tap salah satu buat fokusin pin di peta
             ListView.separated(
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),

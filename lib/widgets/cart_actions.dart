@@ -261,18 +261,33 @@ class _QuantityInputDialogState extends State<_QuantityInputDialog> {
               children: [
                 ClipRRect(
                   borderRadius: BorderRadius.circular(12),
-                  child: Image.asset(
-                    widget.product.image,
-                    width: 48,
-                    height: 48,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, _, _) => Container(
-                      width: 48,
-                      height: 48,
-                      color: AppColors.secondaryBg,
-                      child: Icon(Icons.fastfood, color: AppColors.textMuted),
-                    ),
-                  ),
+                  child: widget.product.image.startsWith('http')
+                      ? Image.network(
+                          widget.product.image,
+                          width: 48,
+                          height: 48,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, _, _) => Container(
+                            width: 48,
+                            height: 48,
+                            color: AppColors.secondaryBg,
+                            child:
+                                Icon(Icons.fastfood, color: AppColors.textMuted),
+                          ),
+                        )
+                      : Image.asset(
+                          widget.product.image,
+                          width: 48,
+                          height: 48,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, _, _) => Container(
+                            width: 48,
+                            height: 48,
+                            color: AppColors.secondaryBg,
+                            child:
+                                Icon(Icons.fastfood, color: AppColors.textMuted),
+                          ),
+                        ),
                 ),
                 const SizedBox(width: 12),
                 Expanded(

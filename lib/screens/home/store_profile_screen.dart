@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -7,12 +6,21 @@ import '../../core/app_colors.dart';
 import '../../core/app_currency.dart';
 import '../../core/app_routes.dart';
 import '../../core/app_text_styles.dart';
+import '../../data/liked_store.dart';
 import '../../models/cart_item.dart';
+import '../../models/order_model.dart';
 import '../../models/product_model.dart';
 import '../../models/vendor_model.dart';
 import '../../providers/cart_provider.dart';
 import '../../providers/theme_provider.dart';
+import '../../services/api_client.dart';
+import '../../services/catalog_service.dart';
+import '../../services/order_service.dart';
+import '../../services/share_service.dart';
+import '../../services/voucher_service.dart';
+import '../../widgets/app_modal_dialog.dart';
 import '../../widgets/cart_actions.dart';
+import '../../widgets/review_order_sheet.dart';
 
 class StoreProfileScreen extends StatefulWidget {
   final String? vendorName;
@@ -25,7 +33,6 @@ class StoreProfileScreen extends StatefulWidget {
 
 class _StoreProfileScreenState extends State<StoreProfileScreen> {
   late VendorProfile _vendor;
-  bool _isDeliveryMode = true; // true = Pesan Antar, false = Pickup
   bool _isStoreLiked = false;
   bool _isSearching = false;
   String _searchQuery = '';
@@ -35,21 +42,194 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
   String _selectedMenuCategory = 'Semua';
   String _selectedReviewFilter = 'Semua';
   final Set<String> _claimedPromoIds = {};
+  String? _claimingPromoId;
+  List<OrderModel> _reviewableOrders = const [];
+  bool _isCheckingReviewable = false;
+  bool _initialized = false;
+  bool _isLoading = true;
+  String? _errorMessage;
+  String _requestedName = '';
+  String? _requestedSlug;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (_initialized) return;
+    _initialized = true;
+
     final args = ModalRoute.of(context)?.settings.arguments;
+    String? slug;
+    String name = '';
     if (args is VendorProfile) {
       _vendor = args;
+      _isStoreLiked =
+          args.isFavorite || LikedStore.isMerchantLiked(args.merchantId);
+      _claimedPromoIds
+        ..clear()
+        ..addAll(args.promos.where((p) => p.claimed).map((p) => p.id));
+      _isLoading = false;
+      return;
+    } else if (args is Map) {
+      name = (args['name'] ?? '').toString();
+      slug = args['slug']?.toString();
     } else if (args is String && args.trim().isNotEmpty) {
-      _vendor = VendorData.getByVendorName(args);
+      name = args.trim();
     } else if (widget.vendorName != null &&
         widget.vendorName!.trim().isNotEmpty) {
-      _vendor = VendorData.getByVendorName(widget.vendorName!);
-    } else {
-      _vendor = VendorData.vendors.first;
+      name = widget.vendorName!.trim();
     }
+
+    _requestedName = name;
+    _requestedSlug = slug;
+    _vendor = VendorProfile.empty(name: name);
+    _loadLiveStore(name: name, slug: slug);
+  }
+
+  Future<void> _loadLiveStore({String? name, String? slug}) async {
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+    try {
+      var resolvedSlug = slug?.trim();
+      if ((resolvedSlug == null || resolvedSlug.isEmpty) &&
+          name != null &&
+          name.trim().isNotEmpty) {
+        resolvedSlug = await CatalogService.resolveSlugForVendorName(name);
+      }
+      if (resolvedSlug == null || resolvedSlug.isEmpty) {
+        if (!mounted) return;
+        setState(() {
+          _isLoading = false;
+          _errorMessage = 'Dapur tidak ditemukan.';
+        });
+        return;
+      }
+      final live = await CatalogService.fetchStoreProfileBySlug(resolvedSlug);
+      if (!mounted) return;
+      setState(() {
+        if (live != null) {
+          _vendor = live;
+          _isStoreLiked =
+              live.isFavorite || LikedStore.isMerchantLiked(live.merchantId);
+          _claimedPromoIds
+            ..clear()
+            ..addAll(live.promos.where((p) => p.claimed).map((p) => p.id));
+        } else {
+          _errorMessage = 'Profil toko tidak ditemukan di server.';
+        }
+        _isLoading = false;
+      });
+      if (live != null) {
+        _loadReviewableOrders();
+      }
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _errorMessage = e.message;
+      });
+    }
+  }
+
+  Future<void> _loadReviewableOrders() async {
+    if (!mounted) return;
+    setState(() => _isCheckingReviewable = true);
+    final list = await OrderService.fetchReviewableOrdersForMerchant(
+      merchantId: _vendor.merchantId,
+      merchantName: _vendor.name,
+    );
+    if (!mounted) return;
+    setState(() {
+      _reviewableOrders = list;
+      _isCheckingReviewable = false;
+    });
+  }
+
+  Future<void> _handleWriteReview() async {
+    if (_reviewableOrders.isNotEmpty) {
+      final submitted = await ReviewOrderSheet.show(
+        context,
+        order: _reviewableOrders.first,
+      );
+      if (submitted && mounted) {
+        await _loadLiveStore(name: _requestedName, slug: _requestedSlug);
+      }
+      return;
+    }
+
+    final loggedIn = await ApiClient.hasBackendToken();
+    if (!mounted) return;
+
+    if (!loggedIn) {
+      AppModalDialog.show(
+        context: context,
+        type: AppModalType.question,
+        title: 'Masuk untuk Memberi Nilai',
+        message:
+            'Silakan login dan selesaikan pesanan terlebih dahulu untuk memberi ulasan pada dapur ${_vendor.name}.',
+        primaryButtonText: 'Masuk Sekarang',
+        secondaryButtonText: 'Tutup',
+        onPrimaryPressed: () {
+          Navigator.pop(context);
+          Navigator.pushNamed(context, AppRoutes.login);
+        },
+        onSecondaryPressed: () => Navigator.pop(context),
+      );
+      return;
+    }
+
+    AppModalDialog.show(
+      context: context,
+      type: AppModalType.question,
+      title: 'Belum Ada Pesanan Selesai',
+      message:
+          'Penilaian hanya dapat diberikan setelah kamu memesan dan menyelesaikan pesanan dari ${_vendor.name}.',
+      primaryButtonText: 'Lihat Pesanan Saya',
+      secondaryButtonText: 'Tutup',
+      onPrimaryPressed: () {
+        Navigator.pop(context);
+        Navigator.pushNamedAndRemoveUntil(
+          context,
+          AppRoutes.mainNav,
+          (r) => false,
+          arguments: 1,
+        );
+      },
+      onSecondaryPressed: () => Navigator.pop(context),
+    );
+  }
+
+  Widget _buildStoreImage(
+    String path, {
+    double? width,
+    double? height,
+    Widget? fallback,
+  }) {
+    final placeholder = fallback ??
+        Container(
+          width: width,
+          height: height,
+          color: AppColors.secondaryBg,
+          child: Icon(Icons.storefront_rounded, color: AppColors.textMuted),
+        );
+    if (path.trim().isEmpty) return placeholder;
+    if (path.startsWith('http')) {
+      return Image.network(
+        path,
+        width: width,
+        height: height,
+        fit: BoxFit.cover,
+        errorBuilder: (_, _, _) => placeholder,
+      );
+    }
+    return Image.asset(
+      path,
+      width: width,
+      height: height,
+      fit: BoxFit.cover,
+      errorBuilder: (_, _, _) => placeholder,
+    );
   }
 
   @override
@@ -58,49 +238,204 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
     super.dispose();
   }
 
-  void _showToast(String message) {
+  void _showToast(String message, {bool isError = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Row(
-          children: [
-            const Icon(
-              Icons.check_circle_rounded,
-              color: Colors.white,
-              size: 18,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                message,
-                style: const TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Row(
+            children: [
+              Icon(
+                isError ? Icons.error_outline_rounded : Icons.check_circle_rounded,
+                color: Colors.white,
+                size: 18,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  message,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
+          backgroundColor: isError ? AppColors.danger : AppColors.primary,
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 2),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         ),
-        backgroundColor: AppColors.primary,
-        behavior: SnackBarBehavior.floating,
-        duration: const Duration(seconds: 2),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      ),
-    );
+      );
+  }
+
+  Future<void> _toggleStoreFavorite() async {
+    final merchantId = _vendor.merchantId;
+    if (merchantId == null || merchantId <= 0) {
+      _showToast('Data dapur belum siap disimpan.', isError: true);
+      return;
+    }
+    try {
+      final nowLiked = await LikedStore.toggleMerchantLike(
+        merchantId,
+        preview: FavoriteMerchantDto.fromVendorProfile(_vendor),
+      );
+      if (!mounted) return;
+      setState(() {
+        _isStoreLiked = nowLiked;
+        _vendor = _vendor.copyWith(isFavorite: nowLiked);
+      });
+      _showToast(
+        nowLiked
+            ? '${_vendor.name} disimpan ke Dapur Favorit'
+            : '${_vendor.name} dihapus dari Dapur Favorit',
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      if (e.statusCode == 401) {
+        AppModalDialog.show(
+          context: context,
+          type: AppModalType.question,
+          title: 'Masuk untuk Menyimpan Dapur',
+          message:
+              'Login terlebih dahulu agar ${_vendor.name} tersimpan ke daftar Dapur Favorit akunmu.',
+          primaryButtonText: 'Masuk Sekarang',
+          secondaryButtonText: 'Tutup',
+          onPrimaryPressed: () {
+            Navigator.pop(context);
+            Navigator.pushNamed(context, AppRoutes.login);
+          },
+          onSecondaryPressed: () => Navigator.pop(context),
+        );
+      } else {
+        _showToast(e.message, isError: true);
+      }
+    }
+  }
+
+  Future<void> _claimVendorVoucher(VendorPromo promo) async {
+    if (promo.soldOut) {
+      _showToast('Kuota voucher ${promo.code} sudah habis.', isError: true);
+      return;
+    }
+    if (_claimedPromoIds.contains(promo.id)) {
+      _showToast(
+        'Voucher ${promo.code} sudah diklaim. Pilih voucher ini saat Checkout!',
+      );
+      return;
+    }
+    if (promo.voucherId == null) {
+      _showToast('Voucher tidak valid di server.', isError: true);
+      return;
+    }
+    if (_claimingPromoId != null) return;
+
+    setState(() => _claimingPromoId = promo.id);
+    try {
+      final claimed = await VoucherService.claimVoucher(promo.voucherId!);
+      if (!mounted) return;
+      setState(() {
+        _claimedPromoIds.add(promo.id);
+        _claimingPromoId = null;
+        _vendor = _vendor.copyWith(
+          promos: _vendor.promos
+              .map((p) => p.id == promo.id ? claimed : p)
+              .toList(),
+        );
+      });
+      _showToast(
+        'Voucher ${promo.code} diklaim (${promo.benefitLabel})! Pakai di halaman Checkout.',
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _claimingPromoId = null);
+      if (e.statusCode == 401) {
+        AppModalDialog.show(
+          context: context,
+          type: AppModalType.question,
+          title: 'Masuk untuk Klaim Voucher',
+          message:
+              'Login terlebih dahulu untuk mengklaim voucher ${promo.code} (${promo.benefitLabel}).',
+          primaryButtonText: 'Masuk Sekarang',
+          secondaryButtonText: 'Tutup',
+          onPrimaryPressed: () {
+            Navigator.pop(context);
+            Navigator.pushNamed(context, AppRoutes.login);
+          },
+          onSecondaryPressed: () => Navigator.pop(context),
+        );
+      } else {
+        _showToast(e.message, isError: true);
+      }
+    }
   }
 
   Future<void> _contactVendorWhatsApp() async {
-    final text = Uri.encodeComponent(
-      'Halo ${_vendor.name}, saya pengguna aplikasi KateringKita ingin bertanya mengenai pemesanan menu katering/danusan.',
-    );
-    final url = Uri.parse('https://wa.me/${_vendor.whatsapp}?text=$text');
-    final launched = await launchUrl(
-      url,
-      mode: LaunchMode.externalApplication,
-    );
-    if (!launched && mounted) {
-      _showToast('Nomor WhatsApp Dapur: +${_vendor.whatsapp}');
+    var wa = CatalogService.normalizeWaNumber(_vendor.whatsapp);
+    if (wa.isEmpty) {
+      wa = await OrderService.findMerchantWhatsapp(
+        merchantId: _vendor.merchantId,
+        merchantName: _vendor.name,
+      );
+      if (wa.isNotEmpty && mounted) {
+        setState(() => _vendor = _vendor.copyWith(whatsapp: wa));
+      }
     }
+
+    if (wa.isNotEmpty) {
+      final text = Uri.encodeComponent(
+        'Halo ${_vendor.name}, saya pengguna aplikasi KateringKita ingin bertanya mengenai pemesanan menu katering/danusan.',
+      );
+      final url = Uri.parse('https://wa.me/$wa?text=$text');
+      final launched = await launchUrl(
+        url,
+        mode: LaunchMode.externalApplication,
+      );
+      if (!launched && mounted) {
+        _showToast('Nomor WhatsApp Dapur: +$wa');
+      }
+      return;
+    }
+
+    String csWa = '';
+    try {
+      final settings = await CatalogService.fetchSettings();
+      csWa = CatalogService.normalizeWaNumber(settings.csWhatsapp);
+    } catch (_) {}
+
+    if (!mounted) return;
+    AppModalDialog.show(
+      context: context,
+      type: AppModalType.question,
+      title: 'WhatsApp Dapur ${_vendor.name}',
+      message:
+          'Demi privasi mitra, nomor WhatsApp langsung pemilik dapur hanya terbuka setelah kamu membuat pesanan (tersedia di Detail Pesanan).${csWa.isNotEmpty ? "\n\nJika butuh bantuan sebelum memesan, hubungi CS KateringKita." : ""}',
+      primaryButtonText:
+          csWa.isNotEmpty ? 'Hubungi CS KateringKita' : 'Lihat Pesanan',
+      secondaryButtonText: 'Tutup',
+      onPrimaryPressed: () async {
+        Navigator.pop(context);
+        if (csWa.isNotEmpty) {
+          final text = Uri.encodeComponent(
+            'Halo Admin KateringKita, saya ingin bertanya tentang dapur ${_vendor.name}.',
+          );
+          await launchUrl(
+            Uri.parse('https://wa.me/$csWa?text=$text'),
+            mode: LaunchMode.externalApplication,
+          );
+        } else {
+          Navigator.pushNamedAndRemoveUntil(
+            context,
+            AppRoutes.mainNav,
+            (r) => false,
+            arguments: 1,
+          );
+        }
+      },
+      onSecondaryPressed: () => Navigator.pop(context),
+    );
   }
 
   // ==================== KERANJANG ====================
@@ -263,6 +598,44 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
   Widget build(BuildContext context) {
     final isDark = context.watch<ThemeProvider>().isDarkMode;
     AppColors.isDarkMode = isDark;
+    if (_isLoading) {
+      return Scaffold(
+        backgroundColor: AppColors.background,
+        appBar: AppBar(title: Text(_vendor.name)),
+        body: const Center(child: CircularProgressIndicator()),
+      );
+    }
+    if (_errorMessage != null) {
+      return Scaffold(
+        backgroundColor: AppColors.background,
+        appBar: AppBar(title: Text(_vendor.name)),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  _errorMessage!,
+                  textAlign: TextAlign.center,
+                  style: AppTextStyles.bodyMedium.copyWith(
+                    color: AppColors.danger,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                ElevatedButton(
+                  onPressed: () => _loadLiveStore(
+                    name: _requestedName,
+                    slug: _requestedSlug,
+                  ),
+                  child: const Text('Coba Lagi'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     final cart = context.watch<CartProvider>();
     // Bar keranjang hanya muncul jika ada isi keranjang dari dapur ini.
     final showCartBar = !cart.isEmpty && cart.vendorName == _vendor.name;
@@ -314,10 +687,9 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  Image.asset(
+                  _buildStoreImage(
                     _vendor.bannerImage,
-                    fit: BoxFit.cover,
-                    errorBuilder: (context, error, stackTrace) => Container(
+                    fallback: Container(
                       color: AppColors.primary,
                     ),
                   ),
@@ -359,7 +731,7 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
                           const SizedBox(width: 6),
                           Expanded(
                             child: Text(
-                              'Mitra Resmi Kampus UB Ã¢â‚¬Â¢ ${_vendor.serviceMode}',
+                              'Mitra Resmi Kampus UB • ${_vendor.serviceMode}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
@@ -377,11 +749,11 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
               ),
             ),
             // Ruang penampung bagian bawah kartu yang overlap
-            const SizedBox(height: 162),
+            const SizedBox(height: 122),
           ],
         ),
 
-        // Top Floating Action Bar (Back, Search, Favorite, Share)
+        // Top Floating Action Bar (Back, Search, Chat, Favorite, Share)
         SafeArea(
           bottom: false,
           child: Padding(
@@ -393,52 +765,6 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
                   onTap: () => Navigator.pop(context),
                 ),
                 const Spacer(),
-                // Pill status pengantaran seperti GrabFood
-                GestureDetector(
-                  onTap: () =>
-                      setState(() => _isDeliveryMode = !_isDeliveryMode),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 7,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.52),
-                      borderRadius: BorderRadius.circular(22),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.25),
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          _isDeliveryMode
-                              ? Icons.delivery_dining_rounded
-                              : Icons.storefront_rounded,
-                          color: Colors.white,
-                          size: 16,
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          _isDeliveryMode ? 'Antar' : 'Ambil',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        const Icon(
-                          Icons.keyboard_arrow_down_rounded,
-                          color: Colors.white,
-                          size: 16,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
                 _buildCircleTopButton(
                   icon: _isSearching
                       ? Icons.close_rounded
@@ -469,26 +795,21 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
                       : Icons.favorite_border_rounded,
                   iconColor:
                       _isStoreLiked ? AppColors.danger : AppColors.textPrimary,
-                  onTap: () {
-                    setState(() => _isStoreLiked = !_isStoreLiked);
-                    _showToast(
-                      _isStoreLiked
-                          ? '${_vendor.name} disimpan ke Dapur Favorit'
-                          : '${_vendor.name} dihapus dari Dapur Favorit',
-                    );
-                  },
+                  onTap: _toggleStoreFavorite,
                 ),
                 const SizedBox(width: 8),
                 _buildCircleTopButton(
                   icon: Icons.share_outlined,
                   onTap: () {
-                    Clipboard.setData(
-                      ClipboardData(
-                        text:
-                            'Cek menu katering ${_vendor.name} (${_vendor.area}) di KateringKita! Rating Ã¢Â­Â ${_vendor.rating}',
-                      ),
+                    final slugPath = _vendor.slug.isNotEmpty
+                        ? 'https://ketringkita.edufin.app/toko/${_vendor.slug}'
+                        : 'https://ketringkita.edufin.app';
+                    ShareService.shareText(
+                      context,
+                      subject: _vendor.name,
+                      text:
+                          'Cek menu katering ${_vendor.name} (${_vendor.area}) di KateringKita! Rating: ${_vendor.totalReviews > 0 ? _vendor.rating.toStringAsFixed(1) : 'Baru'}\n$slugPath',
                     );
-                    _showToast('Tautan profil dapur berhasil disalin!');
                   },
                 ),
               ],
@@ -527,12 +848,11 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
                     // Foto/Logo Toko
                     ClipRRect(
                       borderRadius: BorderRadius.circular(16),
-                      child: Image.asset(
+                      child: _buildStoreImage(
                         _vendor.logoImage,
                         width: 72,
                         height: 72,
-                        fit: BoxFit.cover,
-                        errorBuilder: (context, error, stackTrace) => Container(
+                        fallback: Container(
                           width: 72,
                           height: 72,
                           color: AppColors.primarySoft,
@@ -551,20 +871,24 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
                         children: [
                           // Nama Toko + Badge Verified
                           Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Icon(
-                                Icons.verified_rounded,
-                                color: AppColors.primary,
-                                size: 17,
+                              const Padding(
+                                padding: EdgeInsets.only(top: 2),
+                                child: Icon(
+                                  Icons.verified_rounded,
+                                  color: AppColors.primary,
+                                  size: 17,
+                                ),
                               ),
                               const SizedBox(width: 5),
                               Expanded(
                                 child: Text(
                                   _vendor.name,
-                                  maxLines: 1,
+                                  maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                   style: AppTextStyles.h3.copyWith(
-                                    fontSize: 17.5,
+                                    fontSize: 17,
                                     fontWeight: FontWeight.w800,
                                     color: AppColors.textPrimary,
                                   ),
@@ -572,9 +896,9 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
                               ),
                             ],
                           ),
-                          const SizedBox(height: 2),
+                          const SizedBox(height: 3),
                           Text(
-                            '- ${_vendor.area}',
+                            _vendor.area,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: AppTextStyles.bodySmall.copyWith(
@@ -584,31 +908,37 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
                             ),
                           ),
                           const SizedBox(height: 6),
-                          // Baris Rating + Halal + Pelayanan Prima (Klik -> Tab Penilaian)
+                          // Baris Rating + Halal + Terverifikasi (Klik -> Tab Penilaian)
                           GestureDetector(
                             onTap: () {
                               setState(() => _selectedTabIndex = 2);
                             },
                             child: Row(
                               children: [
-                                const Icon(
-                                  Icons.star_rounded,
-                                  color: Color(0xFFF59E0B),
+                                Icon(
+                                  _vendor.totalReviews > 0
+                                      ? Icons.star_rounded
+                                      : Icons.star_outline_rounded,
+                                  color: _vendor.totalReviews > 0
+                                      ? const Color(0xFFF59E0B)
+                                      : AppColors.textMuted,
                                   size: 17,
                                 ),
                                 const SizedBox(width: 3),
                                 Text(
-                                  '${_vendor.rating}',
+                                  _vendor.totalReviews > 0
+                                      ? _vendor.rating.toStringAsFixed(1)
+                                      : '0.0',
                                   style: AppTextStyles.bodySmall.copyWith(
                                     fontWeight: FontWeight.w800,
                                     color: AppColors.textPrimary,
                                     fontSize: 12.5,
                                   ),
                                 ),
-                                const SizedBox(width: 3),
+                                const SizedBox(width: 4),
                                 Flexible(
                                   child: Text(
-                                    '(${_vendor.reviewCountLabel}) Ã¢â‚¬Â¢ Halal Ã¢â‚¬Â¢ Pelayanan Prima',
+                                    '(${_vendor.reviewCountLabel} ulasan) • Halal • Terverifikasi',
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: AppTextStyles.bodySmall.copyWith(
@@ -626,41 +956,19 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
                               ],
                             ),
                           ),
-                          const SizedBox(height: 4),
-                          // Info Ongkir & Estimasi Waktu
+                          const SizedBox(height: 6),
+                          // Jam Operasional Dapur dari server MySQL
                           Row(
                             children: [
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 1.5,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: AppColors.primarySoft,
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: const Text(
-                                  'Gratis Ongkir',
-                                  style: TextStyle(
-                                    color: AppColors.primary,
-                                    fontSize: 10.5,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
+                              const Icon(
+                                Icons.access_time_rounded,
+                                size: 14,
+                                color: AppColors.primary,
                               ),
-                              const SizedBox(width: 6),
-                              Text(
-                                'Rp7.000',
-                                style: TextStyle(
-                                  color: AppColors.textMuted,
-                                  fontSize: 11,
-                                  decoration: TextDecoration.lineThrough,
-                                ),
-                              ),
-                              const SizedBox(width: 6),
+                              const SizedBox(width: 5),
                               Expanded(
                                 child: Text(
-                                  'Ã¢â‚¬Â¢ ${_vendor.etaMinutes} (${_vendor.distanceKm})',
+                                  '${_vendor.openHours} • ${_vendor.serviceMode}',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: AppTextStyles.bodySmall.copyWith(
@@ -676,74 +984,6 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
                       ),
                     ),
                   ],
-                ),
-                const SizedBox(height: 14),
-
-                // Toggle Pill: Pesan Antar (Delivery) | Pickup (Seperti ShopeeFood & GoFood)
-                Container(
-                  height: 38,
-                  padding: const EdgeInsets.all(3),
-                  decoration: BoxDecoration(
-                    color: AppColors.secondaryBg,
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                      color: AppColors.cardBorder.withValues(alpha: 0.7),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: GestureDetector(
-                          onTap: () => setState(() => _isDeliveryMode = true),
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 180),
-                            decoration: BoxDecoration(
-                              color: _isDeliveryMode
-                                  ? AppColors.primary
-                                  : Colors.transparent,
-                              borderRadius: BorderRadius.circular(17),
-                            ),
-                            alignment: Alignment.center,
-                            child: Text(
-                              'Pesan Antar (Delivery)',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                color: _isDeliveryMode
-                                    ? Colors.white
-                                    : AppColors.textSecondary,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                      Expanded(
-                        child: GestureDetector(
-                          onTap: () => setState(() => _isDeliveryMode = false),
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 180),
-                            decoration: BoxDecoration(
-                              color: !_isDeliveryMode
-                                  ? AppColors.primary
-                                  : Colors.transparent,
-                              borderRadius: BorderRadius.circular(17),
-                            ),
-                            alignment: Alignment.center,
-                            child: Text(
-                              'Pickup Ã¢â‚¬Â¢ ${_vendor.distanceKm}',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                color: !_isDeliveryMode
-                                    ? Colors.white
-                                    : AppColors.textSecondary,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
                 ),
               ],
             ),
@@ -839,7 +1079,8 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
           child: Row(
             children: _vendor.promos.map((promo) {
-              final isClaimed = _claimedPromoIds.contains(promo.id);
+              final isClaimed = promo.claimed || _claimedPromoIds.contains(promo.id);
+              final isClaiming = _claimingPromoId == promo.id;
               final accentColor = promo.isFreeShipping
                   ? const Color(0xFF0D9488)
                   : AppColors.primary;
@@ -852,13 +1093,9 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
               return Padding(
                 padding: const EdgeInsets.only(right: 10),
                 child: GestureDetector(
-                  onTap: () {
-                    setState(() => _claimedPromoIds.add(promo.id));
-                    _showToast(
-                      'Voucher "${promo.title}" (${promo.code}) berhasil diklaim!',
-                    );
-                  },
+                  onTap: () => _claimVendorVoucher(promo),
                   child: Container(
+                    constraints: const BoxConstraints(maxWidth: 270),
                     padding: const EdgeInsets.symmetric(
                       horizontal: 12,
                       vertical: 10,
@@ -889,45 +1126,68 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
                           ),
                         ),
                         const SizedBox(width: 10),
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              promo.title,
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w800,
-                                color: accentColor,
+                        Flexible(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                promo.code,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                  color: accentColor,
+                                ),
                               ),
-                            ),
-                            const SizedBox(height: 1),
-                            Text(
-                              promo.subtitle,
-                              style: AppTextStyles.bodySmall.copyWith(
-                                fontSize: 10.5,
-                                color: AppColors.textSecondary,
+                              const SizedBox(height: 1),
+                              Text(
+                                promo.benefitLabel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTextStyles.bodySmall.copyWith(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.textPrimary,
+                                ),
                               ),
-                            ),
-                          ],
+                              Text(
+                                promo.conditionLabel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTextStyles.bodySmall.copyWith(
+                                  fontSize: 10,
+                                  color: AppColors.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                        const SizedBox(width: 12),
+                        const SizedBox(width: 10),
                         Container(
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
+                            horizontal: 9,
+                            vertical: 5,
                           ),
                           decoration: BoxDecoration(
-                            color: isClaimed
-                                ? AppColors.surface
-                                : accentColor,
+                            color: promo.soldOut
+                                ? AppColors.textMuted
+                                : (isClaimed ? AppColors.surface : accentColor),
                             borderRadius: BorderRadius.circular(8),
                           ),
                           child: Text(
-                            isClaimed ? 'Ã¢Å“â€œ Diklaim' : 'Klaim',
+                            promo.soldOut
+                                ? 'Habis'
+                                : (isClaiming
+                                    ? '...'
+                                    : (isClaimed ? '✓ Diklaim' : 'Klaim')),
                             style: TextStyle(
                               fontSize: 10.5,
                               fontWeight: FontWeight.w800,
-                              color: isClaimed ? accentColor : Colors.white,
+                              color: promo.soldOut
+                                  ? Colors.white
+                                  : (isClaimed ? accentColor : Colors.white),
                             ),
                           ),
                         ),
@@ -1123,7 +1383,6 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
                   const SizedBox(height: 12),
               itemBuilder: (context, index) {
                 final menu = items[index];
-                final originalPrice = (menu.price * 1.15).roundToDouble();
 
                 return GestureDetector(
                   onTap: () {
@@ -1152,49 +1411,22 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        // Foto Menu dengan Badge Diskon & Pita Terlaris (Gaya ShopeeFood)
+                        // Foto Menu dengan Badge Kuota / Kategori
                         Stack(
                           children: [
                             ClipRRect(
                               borderRadius: BorderRadius.circular(14),
-                              child: Image.asset(
+                              child: _buildStoreImage(
                                 menu.image,
                                 width: 92,
                                 height: 92,
-                                fit: BoxFit.cover,
-                                errorBuilder: (context, error, stackTrace) =>
-                                    Container(
+                                fallback: Container(
                                   width: 92,
                                   height: 92,
                                   color: AppColors.secondaryBg,
                                   child: Icon(
                                     Icons.fastfood_rounded,
                                     color: AppColors.textMuted,
-                                  ),
-                                ),
-                              ),
-                            ),
-                            Positioned(
-                              top: 0,
-                              right: 0,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                decoration: const BoxDecoration(
-                                  color: Color(0xFFFEF08A),
-                                  borderRadius: BorderRadius.only(
-                                    topRight: Radius.circular(14),
-                                    bottomLeft: Radius.circular(8),
-                                  ),
-                                ),
-                                child: const Text(
-                                  '-15%',
-                                  style: TextStyle(
-                                    color: Color(0xFFB45309),
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w900,
                                   ),
                                 ),
                               ),
@@ -1215,7 +1447,7 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
                                 ),
                                 alignment: Alignment.center,
                                 child: Text(
-                                  menu.badgeText ?? 'Terlaris',
+                                  menu.badgeText ?? 'Tersedia',
                                   style: const TextStyle(
                                     color: Colors.white,
                                     fontSize: 9.5,
@@ -1241,12 +1473,32 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
                                 ),
                               ),
                               const SizedBox(height: 3),
-                              Text(
-                                '${menu.reviewCount}+ terjual  |  Ã¢Â­Â ${menu.rating}',
-                                style: AppTextStyles.bodySmall.copyWith(
-                                  color: AppColors.textSecondary,
-                                  fontSize: 11.5,
-                                ),
+                              Row(
+                                children: [
+                                  Icon(
+                                    menu.rating > 0
+                                        ? Icons.star_rounded
+                                        : Icons.star_outline_rounded,
+                                    size: 13.5,
+                                    color: menu.rating > 0
+                                        ? const Color(0xFFF59E0B)
+                                        : AppColors.textMuted,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Expanded(
+                                    child: Text(
+                                      menu.rating > 0
+                                          ? '${menu.rating.toStringAsFixed(1)} (${menu.reviewCount} ulasan)'
+                                          : 'Belum ada ulasan',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: AppTextStyles.bodySmall.copyWith(
+                                        color: AppColors.textSecondary,
+                                        fontSize: 11.5,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
                               const SizedBox(height: 4),
                               Text(
@@ -1262,31 +1514,16 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
                               Row(
                                 mainAxisAlignment:
                                     MainAxisAlignment.spaceBetween,
-                                crossAxisAlignment: CrossAxisAlignment.end,
+                                crossAxisAlignment: CrossAxisAlignment.center,
                                 children: [
-                                  Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        AppCurrency.format(originalPrice),
-                                        style: TextStyle(
-                                          fontSize: 10.5,
-                                          color: AppColors.textMuted,
-                                          decoration:
-                                              TextDecoration.lineThrough,
-                                        ),
-                                      ),
-                                      Text(
-                                        AppCurrency.format(menu.price),
-                                        style: AppTextStyles.price.copyWith(
-                                          fontSize: 15,
-                                          fontWeight: FontWeight.w800,
-                                        ),
-                                      ),
-                                    ],
+                                  Text(
+                                    AppCurrency.format(menu.price),
+                                    style: AppTextStyles.price.copyWith(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w800,
+                                    ),
                                   ),
-                                  // Tombol + / stepper (Gaya ShopeeFood / GoFood)
+                                  // Tombol + / stepper
                                   _buildQtyControl(menu),
                                 ],
                               ),
@@ -1368,10 +1605,7 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
                                 borderRadius: const BorderRadius.vertical(
                                   top: Radius.circular(17),
                                 ),
-                                child: Image.asset(
-                                  menu.image,
-                                  fit: BoxFit.cover,
-                                ),
+                                child: _buildStoreImage(menu.image),
                               ),
                             ),
                             // Tombol + Bulat di Pojok Kanan Atas Foto (Persis GrabFood)
@@ -1464,21 +1698,62 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
     );
   }
 
-  /// TAB 2: Penilaian & Ulasan Pembeli (Menjawab kebutuhan user untuk melihat rating & reputasi dapur)
+  Widget _buildRatingStars(double rating, {double size = 16}) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: List.generate(5, (index) {
+        IconData icon;
+        Color color;
+        if (rating >= index + 1) {
+          icon = Icons.star_rounded;
+          color = const Color(0xFFF59E0B);
+        } else if (rating >= index + 0.5) {
+          icon = Icons.star_half_rounded;
+          color = const Color(0xFFF59E0B);
+        } else {
+          icon = Icons.star_outline_rounded;
+          color = AppColors.textMuted.withValues(alpha: 0.45);
+        }
+        return Icon(icon, color: color, size: size);
+      }),
+    );
+  }
+
+  /// TAB 2: Penilaian & Ulasan Pembeli (100% real data MySQL + tombol Beri Penilaian)
   Widget _buildReviewsTab(bool isDark) {
     final filters = [
       'Semua',
       '5 Bintang',
-      'Cocok Danusan',
-      'Tepat Waktu',
+      '4 Bintang',
+      '3 Bintang',
+      '1-2 Bintang',
     ];
+
+    final allReviews = _vendor.reviews;
+    final total = allReviews.length;
+
+    final filteredReviews = allReviews.where((rev) {
+      final rounded = rev.rating.round();
+      switch (_selectedReviewFilter) {
+        case '5 Bintang':
+          return rounded == 5;
+        case '4 Bintang':
+          return rounded == 4;
+        case '3 Bintang':
+          return rounded == 3;
+        case '1-2 Bintang':
+          return rounded <= 2;
+        default:
+          return true;
+      }
+    }).toList();
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Kartu Ringkasan Skor Rating Dapur
+          // Kartu Ringkasan Skor Rating Dapur (bar 0 saat ulasan masih kosong)
           Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
@@ -1491,23 +1766,18 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
                 Column(
                   children: [
                     Text(
-                      '${_vendor.rating}',
+                      _vendor.totalReviews > 0
+                          ? _vendor.rating.toStringAsFixed(1)
+                          : '0.0',
                       style: AppTextStyles.h1.copyWith(
                         fontSize: 36,
                         fontWeight: FontWeight.w900,
-                        color: AppColors.primary,
+                        color: _vendor.totalReviews > 0
+                            ? AppColors.primary
+                            : AppColors.textMuted,
                       ),
                     ),
-                    Row(
-                      children: List.generate(
-                        5,
-                        (index) => const Icon(
-                          Icons.star_rounded,
-                          color: Color(0xFFF59E0B),
-                          size: 16,
-                        ),
-                      ),
-                    ),
+                    _buildRatingStars(_vendor.rating, size: 16),
                     const SizedBox(height: 4),
                     Text(
                       '${_vendor.reviewCountLabel} Penilaian',
@@ -1522,25 +1792,126 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
                 const SizedBox(width: 20),
                 Container(
                   width: 1,
-                  height: 74,
+                  height: 78,
                   color: AppColors.cardBorder,
                 ),
                 const SizedBox(width: 18),
                 Expanded(
                   child: Column(
                     children: [
-                      _buildStarBar(5, 0.88),
-                      const SizedBox(height: 5),
-                      _buildStarBar(4, 0.10),
-                      const SizedBox(height: 5),
-                      _buildStarBar(3, 0.02),
-                      const SizedBox(height: 5),
-                      _buildStarBar(2, 0.0),
-                      const SizedBox(height: 5),
-                      _buildStarBar(1, 0.0),
+                      for (var star = 5; star >= 1; star--) ...[
+                        () {
+                          final count = allReviews
+                              .where((r) => r.rating.round() == star)
+                              .length;
+                          final ratio = total == 0 ? 0.0 : count / total;
+                          return _buildStarBar(star, ratio, count);
+                        }(),
+                        if (star > 1) const SizedBox(height: 5),
+                      ],
                     ],
                   ),
                 ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // Kartu Aksi "Beri Penilaian" untuk pembeli
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: _reviewableOrders.isNotEmpty
+                  ? AppColors.primarySoft
+                  : AppColors.surface,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: _reviewableOrders.isNotEmpty
+                    ? AppColors.primary.withValues(alpha: 0.35)
+                    : AppColors.cardBorder,
+              ),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: _reviewableOrders.isNotEmpty
+                        ? AppColors.primary.withValues(alpha: 0.14)
+                        : AppColors.secondaryBg,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(
+                    Icons.rate_review_outlined,
+                    size: 20,
+                    color: _reviewableOrders.isNotEmpty
+                        ? AppColors.primary
+                        : AppColors.textSecondary,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _reviewableOrders.isNotEmpty
+                            ? 'Pesanan Selesai Menunggu Ulasan'
+                            : 'Bagikan Pengalamanmu',
+                        style: AppTextStyles.h4.copyWith(fontSize: 13.5),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        _reviewableOrders.isNotEmpty
+                            ? 'Kamu punya ${_reviewableOrders.length} pesanan selesai di dapur ini.'
+                            : 'Nilai menu setelah pesananmu berstatus Selesai.',
+                        style: AppTextStyles.bodySmall.copyWith(
+                          color: AppColors.textSecondary,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 10),
+                if (_isCheckingReviewable)
+                  const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                else
+                  ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: _reviewableOrders.isNotEmpty
+                          ? AppColors.primary
+                          : AppColors.surface,
+                      foregroundColor: _reviewableOrders.isNotEmpty
+                          ? Colors.white
+                          : AppColors.primary,
+                      elevation: 0,
+                      side: _reviewableOrders.isNotEmpty
+                          ? null
+                          : const BorderSide(color: AppColors.primary),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 8),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    onPressed: _handleWriteReview,
+                    child: const Text(
+                      'Beri Penilaian',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),
@@ -1591,161 +1962,218 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
           ),
           const SizedBox(height: 14),
 
-          // Daftar Kartu Ulasan Mahasiswa
-          ..._vendor.reviews.map((rev) {
-            return Container(
-              margin: const EdgeInsets.only(bottom: 12),
-              padding: const EdgeInsets.all(14),
+          if (filteredReviews.isEmpty)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 32),
               decoration: BoxDecoration(
                 color: AppColors.surface,
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: AppColors.cardBorder),
               ),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    children: [
-                      CircleAvatar(
-                        radius: 18,
-                        backgroundColor: AppColors.primarySoft,
-                        child: Text(
-                          rev.userName[0].toUpperCase(),
-                          style: const TextStyle(
-                            color: AppColors.primary,
-                            fontWeight: FontWeight.w800,
+                  Icon(
+                    Icons.star_border_rounded,
+                    size: 42,
+                    color: AppColors.textMuted,
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    allReviews.isEmpty
+                        ? 'Belum Ada Penilaian'
+                        : 'Tidak Ada Ulasan untuk Filter Ini',
+                    style: AppTextStyles.h4.copyWith(fontSize: 14.5),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    allReviews.isEmpty
+                        ? 'Jadilah yang pertama memberi ulasan setelah menyelesaikan pesanan di dapur ini.'
+                        : 'Coba pilih filter bintang lainnya.',
+                    textAlign: TextAlign.center,
+                    style: AppTextStyles.bodySmall.copyWith(
+                      color: AppColors.textSecondary,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
+            ...filteredReviews.map((rev) {
+              final initial = rev.userName.trim().isNotEmpty
+                  ? rev.userName.trim()[0].toUpperCase()
+                  : 'P';
+              return Container(
+                margin: const EdgeInsets.only(bottom: 12),
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: AppColors.surface,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: AppColors.cardBorder),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        CircleAvatar(
+                          radius: 18,
+                          backgroundColor: AppColors.primarySoft,
+                          child: Text(
+                            initial,
+                            style: const TextStyle(
+                              color: AppColors.primary,
+                              fontWeight: FontWeight.w800,
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              rev.userName,
-                              style: AppTextStyles.bodyMedium.copyWith(
-                                fontWeight: FontWeight.w700,
-                                fontSize: 13,
-                              ),
-                            ),
-                            Text(
-                              rev.userRole,
-                              style: AppTextStyles.bodySmall.copyWith(
-                                color: AppColors.textMuted,
-                                fontSize: 11,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          Row(
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Icon(
-                                Icons.star_rounded,
-                                color: Color(0xFFF59E0B),
-                                size: 15,
-                              ),
-                              const SizedBox(width: 2),
                               Text(
-                                '${rev.rating}',
+                                rev.userName,
+                                style: AppTextStyles.bodyMedium.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 13,
+                                ),
+                              ),
+                              Text(
+                                rev.userRole,
                                 style: AppTextStyles.bodySmall.copyWith(
-                                  fontWeight: FontWeight.w800,
-                                  color: AppColors.textPrimary,
+                                  color: AppColors.textMuted,
+                                  fontSize: 11,
                                 ),
                               ),
                             ],
                           ),
-                          Text(
-                            rev.date,
-                            style: AppTextStyles.bodySmall.copyWith(
-                              color: AppColors.textMuted,
-                              fontSize: 10.5,
+                        ),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            Row(
+                              children: [
+                                const Icon(
+                                  Icons.star_rounded,
+                                  color: Color(0xFFF59E0B),
+                                  size: 15,
+                                ),
+                                const SizedBox(width: 2),
+                                Text(
+                                  rev.rating.toStringAsFixed(1),
+                                  style: AppTextStyles.bodySmall.copyWith(
+                                    fontWeight: FontWeight.w800,
+                                    color: AppColors.textPrimary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Text(
+                              rev.date,
+                              style: AppTextStyles.bodySmall.copyWith(
+                                color: AppColors.textMuted,
+                                fontSize: 10.5,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                    if (rev.comment.trim().isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Text(
+                        rev.comment,
+                        style: AppTextStyles.bodyMedium.copyWith(
+                          fontSize: 12.5,
+                          height: 1.45,
+                          color: AppColors.textPrimary,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.secondaryBg,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.restaurant_rounded,
+                            size: 13,
+                            color: AppColors.primary,
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              'Memesan: ${rev.orderedMenu}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTextStyles.bodySmall.copyWith(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.textSecondary,
+                              ),
                             ),
                           ),
                         ],
                       ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    rev.comment,
-                    style: AppTextStyles.bodyMedium.copyWith(
-                      fontSize: 12.5,
-                      height: 1.45,
-                      color: AppColors.textPrimary,
                     ),
-                  ),
-                  const SizedBox(height: 10),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppColors.secondaryBg,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(
-                          Icons.restaurant_rounded,
-                          size: 13,
-                          color: AppColors.primary,
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          'Memesan: ${rev.orderedMenu}',
-                          style: AppTextStyles.bodySmall.copyWith(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.textSecondary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (rev.tags.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: rev.tags.map((tag) {
-                        return Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AppColors.primarySoft,
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Text(
-                            'Ã°Å¸â€˜Â $tag',
-                            style: const TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.primary,
+                    if (rev.tags.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: rev.tags.map((tag) {
+                          return Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
                             ),
-                          ),
-                        );
-                      }).toList(),
-                    ),
+                            decoration: BoxDecoration(
+                              color: AppColors.primarySoft,
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.thumb_up_alt_outlined,
+                                  size: 11,
+                                  color: AppColors.primary,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  tag,
+                                  style: const TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppColors.primary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                    ],
                   ],
-                ],
-              ),
-            );
-          }),
+                ),
+              );
+            }),
         ],
       ),
     );
   }
 
-  Widget _buildStarBar(int star, double ratio) {
+  Widget _buildStarBar(int star, double ratio, int count) {
     return Row(
       children: [
         Text(
@@ -1762,11 +2190,23 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
           child: ClipRRect(
             borderRadius: BorderRadius.circular(4),
             child: LinearProgressIndicator(
-              value: ratio,
+              value: ratio.clamp(0.0, 1.0),
               minHeight: 6,
               backgroundColor: AppColors.secondaryBg,
               valueColor:
                   const AlwaysStoppedAnimation<Color>(Color(0xFFF59E0B)),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        SizedBox(
+          width: 22,
+          child: Text(
+            '$count',
+            textAlign: TextAlign.end,
+            style: AppTextStyles.bodySmall.copyWith(
+              color: AppColors.textMuted,
+              fontSize: 10.5,
             ),
           ),
         ),
@@ -1841,15 +2281,36 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
                             : const Color(0xFFDCFCE7),
                         borderRadius: BorderRadius.circular(12),
                       ),
-                      child: Text(
-                        'Ã¢â€”Â Aktif Ã¢Å“â€œ',
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w800,
-                          color: isDark
-                              ? const Color(0xFF4ADE80)
-                              : const Color(0xFF15803D),
-                        ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.circle,
+                            size: 7,
+                            color: isDark
+                                ? const Color(0xFF4ADE80)
+                                : const Color(0xFF15803D),
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Aktif',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w800,
+                              color: isDark
+                                  ? const Color(0xFF4ADE80)
+                                  : const Color(0xFF15803D),
+                            ),
+                          ),
+                          const SizedBox(width: 3),
+                          Icon(
+                            Icons.check_rounded,
+                            size: 12,
+                            color: isDark
+                                ? const Color(0xFF4ADE80)
+                                : const Color(0xFF15803D),
+                          ),
+                        ],
                       ),
                     ),
                   ],
@@ -1901,7 +2362,7 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
                   icon: Icons.verified_user_outlined,
                   title: 'Sertifikasi & Jaminan Higienis',
                   value:
-                      '100% Halal Ã¢â‚¬Â¢ Bahan Segar Harian Ã¢â‚¬Â¢ Terverifikasi BEM/Kantin Kampus UB',
+                      '100% Halal • Bahan Segar Harian • Terverifikasi BEM/Kantin Kampus UB',
                 ),
               ],
             ),
@@ -2039,7 +2500,7 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
                             ],
                           ),
                           Text(
-                            '${cart.items.length} menu â€¢ ${cart.itemCount} porsi',
+                            '${cart.items.length} menu • ${cart.itemCount} porsi',
                             style: AppTextStyles.bodySmall.copyWith(
                               fontSize: 11,
                               color: AppColors.textSecondary,
@@ -2170,12 +2631,11 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
                             children: [
                               ClipRRect(
                                 borderRadius: BorderRadius.circular(10),
-                                child: Image.asset(
+                                child: _buildStoreImage(
                                   item.product.image,
                                   width: 54,
                                   height: 54,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (_, _, _) => Container(
+                                  fallback: Container(
                                     width: 54,
                                     height: 54,
                                     color: AppColors.secondaryBg,
