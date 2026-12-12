@@ -1,5 +1,6 @@
 class AppRoutes {
   static const String splash = '/';
+  static const String serverOffline = '/server-offline';
   static const String login = '/login';
   static const String signUp = '/sign-up';
   static const String forgotPassword = '/forgot-password';
@@ -15,6 +16,7 @@ class AppRoutes {
   static const String whatsappGenerator = '/whatsapp-generator';
   static const String aiAssistant = '/ai-assistant';
   static const String orders = '/orders';
+  static const String orderDetail = '/order-detail';
   static const String activeOrders = '/active-orders';
   static const String completedOrders = '/completed-orders';
   static const String liked = '/liked';

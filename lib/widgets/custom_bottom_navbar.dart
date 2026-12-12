@@ -6,11 +6,13 @@ import '../core/app_text_styles.dart';
 class CustomBottomNavbar extends StatelessWidget {
   final int currentIndex;
   final ValueChanged<int> onTap;
+  final List<GlobalKey>? itemKeys;
 
   const CustomBottomNavbar({
     super.key,
     required this.currentIndex,
     required this.onTap,
+    this.itemKeys,
   });
 
   @override
@@ -56,6 +58,9 @@ class CustomBottomNavbar extends StatelessWidget {
                 _buildNavItem(
                   isDark: isDark,
                   index: 0,
+                  itemKey: (itemKeys != null && itemKeys!.isNotEmpty)
+                      ? itemKeys![0]
+                      : null,
                   label: 'Home',
                   iconBuilder: (color, size) => FigmaHomeIcon(
                     color: color,
@@ -65,6 +70,9 @@ class CustomBottomNavbar extends StatelessWidget {
                 _buildNavItem(
                   isDark: isDark,
                   index: 1,
+                  itemKey: (itemKeys != null && itemKeys!.length > 1)
+                      ? itemKeys![1]
+                      : null,
                   label: 'Orders',
                   iconBuilder: (color, size) => Icon(
                     Icons.assignment_outlined,
@@ -75,6 +83,9 @@ class CustomBottomNavbar extends StatelessWidget {
                 _buildNavItem(
                   isDark: isDark,
                   index: 2,
+                  itemKey: (itemKeys != null && itemKeys!.length > 2)
+                      ? itemKeys![2]
+                      : null,
                   label: 'AI',
                   iconBuilder: (color, size) => FigmaAiIcon(
                     color: color,
@@ -84,6 +95,9 @@ class CustomBottomNavbar extends StatelessWidget {
                 _buildNavItem(
                   isDark: isDark,
                   index: 3,
+                  itemKey: (itemKeys != null && itemKeys!.length > 3)
+                      ? itemKeys![3]
+                      : null,
                   label: 'Liked',
                   iconBuilder: (color, size) => Icon(
                     currentIndex == 3
@@ -96,6 +110,9 @@ class CustomBottomNavbar extends StatelessWidget {
                 _buildNavItem(
                   isDark: isDark,
                   index: 4,
+                  itemKey: (itemKeys != null && itemKeys!.length > 4)
+                      ? itemKeys![4]
+                      : null,
                   label: 'Profile',
                   iconBuilder: (color, size) => Icon(
                     Icons.account_circle_outlined,
@@ -114,6 +131,7 @@ class CustomBottomNavbar extends StatelessWidget {
   Widget _buildNavItem({
     required bool isDark,
     required int index,
+    GlobalKey? itemKey,
     required String label,
     required Widget Function(Color color, double size) iconBuilder,
   }) {
@@ -127,6 +145,7 @@ class CustomBottomNavbar extends StatelessWidget {
         onTap: () => onTap(index),
         behavior: HitTestBehavior.opaque,
         child: AnimatedContainer(
+          key: itemKey,
           duration: const Duration(milliseconds: 200),
           alignment: Alignment.center,
           child: isSelected
