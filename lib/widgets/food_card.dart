@@ -42,17 +42,29 @@ class FoodGridCard extends StatelessWidget {
                   Positioned.fill(
                     child: ClipRRect(
                       borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-                      child: Image.asset(
-                        product.image,
-                        width: double.infinity,
-                        height: double.infinity,
-                        fit: BoxFit.cover,
-                        alignment: Alignment.center,
-                        errorBuilder: (context, error, stackTrace) => Container(
-                          color: AppColors.secondaryBg,
-                          child: Icon(Icons.fastfood, color: AppColors.textMuted),
-                        ),
-                      ),
+                      child: product.image.startsWith('http')
+                          ? Image.network(
+                              product.image,
+                              width: double.infinity,
+                              height: double.infinity,
+                              fit: BoxFit.cover,
+                              alignment: Alignment.center,
+                              errorBuilder: (context, error, stackTrace) => Container(
+                                color: AppColors.secondaryBg,
+                                child: Icon(Icons.fastfood, color: AppColors.textMuted),
+                              ),
+                            )
+                          : Image.asset(
+                              product.image,
+                              width: double.infinity,
+                              height: double.infinity,
+                              fit: BoxFit.cover,
+                              alignment: Alignment.center,
+                              errorBuilder: (context, error, stackTrace) => Container(
+                                color: AppColors.secondaryBg,
+                                child: Icon(Icons.fastfood, color: AppColors.textMuted),
+                              ),
+                            ),
                     ),
                   ),
                   if (product.badgeText != null)
@@ -107,7 +119,10 @@ class FoodGridCard extends StatelessWidget {
                       Navigator.pushNamed(
                         context,
                         AppRoutes.storeProfile,
-                        arguments: product.vendor,
+                        arguments: {
+                          'name': product.vendor,
+                          'slug': product.merchantSlug,
+                        },
                       );
                     },
                     behavior: HitTestBehavior.opaque,

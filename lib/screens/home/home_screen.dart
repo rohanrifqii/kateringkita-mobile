@@ -3,66 +3,170 @@ import 'package:flutter/material.dart';
 import '../../core/app_colors.dart';
 import '../../core/app_routes.dart';
 import '../../core/app_text_styles.dart';
+import '../../data/auth_repository.dart';
+import '../../data/onboarding_tour_store.dart';
 import '../../data/settings_store.dart';
+import '../../data/token_store.dart';
 import '../../models/product_model.dart';
+import '../../services/api_client.dart';
+import '../../services/catalog_service.dart';
+import '../../services/voucher_service.dart';
 import '../../widgets/food_card.dart';
+import '../../widgets/promo_popup_dialog.dart';
 import '../orders/location_picker_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   final Function(int)? onTabChange;
+  final GlobalKey? locationTourKey;
+  final GlobalKey? searchTourKey;
+  final GlobalKey? categoryTourKey;
+  final bool suppressPromoPopup;
 
-  const HomeScreen({super.key, this.onTabChange});
+  const HomeScreen({
+    super.key,
+    this.onTabChange,
+    this.locationTourKey,
+    this.searchTourKey,
+    this.categoryTourKey,
+    this.suppressPromoPopup = false,
+  });
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  String _selectedCategory = 'Semua';
+  String? _selectedCategorySlug;
   String _meetingPoint = SettingsStore.defaultMeetingPoint;
-
-  final List<String> _categories = [
-    'Semua',
-    '🥞 Martabak',
-    '🍗 Ayam',
-    '🥟 Snack',
-    '🍱 Paket',
-  ];
+  List<ProductModel> _products = const [];
+  List<BannerDto> _banners = const [];
+  List<CategoryDto> _categories = const [];
+  bool _isLoading = true;
+  String? _errorMessage;
 
   int _currentBannerIndex = 0;
   final PageController _bannerController = PageController();
-
-  static const List<Map<String, dynamic>> _promoBanners = [
-    {
-      'tag': 'SPECIAL PROMO',
-      'title': 'Summer Sale',
-      'subtitle': 'Diskon s/d 50% untuk Danusan',
-      'cta': 'Pesan Sekarang →',
-      'image': 'assets/images/banner_promo.png',
-      'productIndex': 1,
-    },
-    {
-      'tag': 'GRATIS ONGKIR',
-      'title': 'Antar Seluruh UB',
-      'subtitle': 'Bebas biaya kirim ke semua fakultas',
-      'cta': 'Klaim Promo →',
-      'image': 'assets/images/nasi_kuning.png',
-      'productIndex': 2,
-    },
-    {
-      'tag': 'PAKET DANUSAN',
-      'title': 'Paket Rapat Hemat',
-      'subtitle': 'Catering snack & makan siang organisasi',
-      'cta': 'Pilih Menu →',
-      'image': 'assets/images/lumpia_diego.png',
-      'productIndex': 0,
-    },
-  ];
+  bool _popupChecked = false;
+  int? _claimingBannerId;
 
   @override
   void initState() {
     super.initState();
     _loadMeetingPoint();
+    _loadLiveCatalog();
+  }
+
+  Future<void> _loadLiveCatalog() async {
+    if (mounted && _products.isEmpty) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+    }
+    try {
+      final results = await Future.wait([
+        CatalogService.fetchMenus(),
+        CatalogService.fetchBanners(),
+        CatalogService.fetchCategories(),
+      ]);
+      if (!mounted) return;
+      final loadedCategories = results[2] as List<CategoryDto>;
+      final stillValid = _selectedCategorySlug == null ||
+          loadedCategories.any((c) => c.slug == _selectedCategorySlug);
+      setState(() {
+        _products = results[0] as List<ProductModel>;
+        _banners = results[1] as List<BannerDto>;
+        _categories = loadedCategories;
+        if (!stillValid) _selectedCategorySlug = null;
+        _isLoading = false;
+        _errorMessage = null;
+      });
+      _maybeShowDailyPromoPopup();
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _errorMessage = e.message;
+      });
+    }
+  }
+
+  Future<void> _maybeShowDailyPromoPopup() async {
+    if (_popupChecked || widget.suppressPromoPopup || !mounted) return;
+    _popupChecked = true;
+
+    String? email = AuthRepository.cachedSessionUser?.email;
+    if (email == null || email.isEmpty) {
+      try {
+        email = await TokenStore.readSessionEmail();
+      } catch (_) {}
+    }
+
+    // Jangan tumpuk pop-up promo di atas tur panduan pengguna baru
+    final tourPending = await OnboardingTourStore.shouldStartTour(email);
+    if (!mounted || tourPending || widget.suppressPromoPopup) return;
+
+    final popup = await CatalogService.fetchPopup();
+    if (!mounted || popup == null || widget.suppressPromoPopup) return;
+
+    final shouldShow = await PromoPopupStore.shouldShowToday(popup);
+    if (!mounted || !shouldShow || widget.suppressPromoPopup) return;
+
+    await PromoPopupStore.markShownToday(popup.id);
+    if (!mounted || widget.suppressPromoPopup) return;
+    await PromoPopupDialog.show(context, popup);
+  }
+
+  Future<void> _handleBannerPromoClaim(int index, BannerDto banner) async {
+    final promo = banner.promo;
+    if (promo == null || _claimingBannerId != null) return;
+    if (promo.claimed) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Voucher ${promo.code} sudah diklaim. Pasang saat Checkout!',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
+    final voucherId = promo.voucherId;
+    if (voucherId == null) return;
+
+    setState(() => _claimingBannerId = banner.id);
+    try {
+      final claimed = await VoucherService.claimVoucher(voucherId);
+      if (!mounted) return;
+      setState(() {
+        _claimingBannerId = null;
+        if (index >= 0 && index < _banners.length) {
+          final updated = List<BannerDto>.from(_banners);
+          updated[index] = banner.copyWith(promo: claimed);
+          _banners = updated;
+        }
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Voucher ${claimed.code} (${claimed.benefitLabel}) berhasil diklaim! Gunakan di halaman Checkout.',
+          ),
+          backgroundColor: AppColors.success,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _claimingBannerId = null);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.message),
+          backgroundColor: AppColors.danger,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
   }
 
   @override
@@ -101,57 +205,60 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  List<ProductModel> get _filteredProducts {
-    switch (_selectedCategory) {
-      case '🥞 Martabak':
-        return ProductData.mockProducts
-            .where((p) =>
-                p.category == 'manis' &&
-                p.name.toLowerCase().contains('martabak'))
-            .toList();
-      case '🍗 Ayam':
-        return ProductData.mockProducts
-            .where((p) =>
-                p.name.toLowerCase().contains('ayam') ||
-                p.description.toLowerCase().contains('ayam'))
-            .toList();
-      case '🥟 Snack':
-        return ProductData.mockProducts
-            .where((p) =>
-                p.name.toLowerCase().contains('lumpia') ||
-                p.name.toLowerCase().contains('risoles') ||
-                p.name.toLowerCase().contains('donat'))
-            .toList();
-      case '🍱 Paket':
-        return ProductData.mockProducts
-            .where((p) =>
-                p.name.toLowerCase().contains('nasi') ||
-                p.category == 'katering' ||
-                p.category == 'danusan')
-            .toList();
-      case '🍩 Donat & Manis':
-        return ProductData.mockProducts
-            .where((p) => p.category == 'manis')
-            .toList();
-      case '🥤 Minuman':
-        return [];
-      case 'Semua':
+  String get _selectedCategoryLabel {
+    if (_selectedCategorySlug == null) return 'Semua';
+    for (final c in _categories) {
+      if (c.slug == _selectedCategorySlug) return c.name;
+    }
+    return 'Semua';
+  }
+
+  IconData _iconForCategory(CategoryDto cat) {
+    switch (cat.slug) {
+      case 'nasi-box':
+        return Icons.rice_bowl_rounded;
+      case 'ayam':
+        return Icons.lunch_dining_rounded;
+      case 'martabak':
+        return Icons.cake_rounded;
+      case 'snack':
+        return Icons.cookie_rounded;
+      case 'minuman':
+        return Icons.local_drink_rounded;
+      case 'paket-acara':
+        return Icons.inventory_2_rounded;
+      case 'danusan':
+        return Icons.volunteer_activism_rounded;
+    }
+    switch (cat.icon) {
+      case 'bowl':
+        return Icons.rice_bowl_rounded;
+      case 'drumstick':
+        return Icons.lunch_dining_rounded;
+      case 'martabak':
+        return Icons.cake_rounded;
+      case 'cookie':
+        return Icons.cookie_rounded;
+      case 'cup':
+        return Icons.local_drink_rounded;
+      case 'package':
+        return Icons.inventory_2_rounded;
+      case 'heart':
+        return Icons.volunteer_activism_rounded;
       default:
-        return ProductData.mockProducts;
+        return Icons.restaurant_menu_rounded;
     }
   }
 
-  void _showCategoryFilterSheet() {
-    final filterOptions = [
-      {'label': 'Semua Menu', 'cat': 'Semua', 'icon': Icons.restaurant_menu_rounded},
-      {'label': '🥞 Martabak Manis', 'cat': '🥞 Martabak', 'icon': Icons.cake_rounded},
-      {'label': '🍗 Ayam & Lauk', 'cat': '🍗 Ayam', 'icon': Icons.lunch_dining_rounded},
-      {'label': '🥟 Snack & Gorengan', 'cat': '🥟 Snack', 'icon': Icons.bakery_dining_rounded},
-      {'label': '🍱 Paket Danus & Katering', 'cat': '🍱 Paket', 'icon': Icons.inventory_2_rounded},
-      {'label': '🍩 Donat & Manis', 'cat': '🍩 Donat & Manis', 'icon': Icons.cookie_rounded},
-      {'label': '🥤 Minuman Dingin', 'cat': '🥤 Minuman', 'icon': Icons.local_drink_rounded},
-    ];
+  List<ProductModel> get _filteredProducts {
+    final slug = _selectedCategorySlug;
+    if (slug == null) return _products;
+    return _products
+        .where((p) => p.categorySlug.toLowerCase() == slug.toLowerCase())
+        .toList();
+  }
 
+  void _showCategoryFilterSheet() {
     showModalBottomSheet(
       context: context,
       shape: const RoundedRectangleBorder(
@@ -183,30 +290,66 @@ class _HomeScreenState extends State<HomeScreen> {
                 Flexible(
                   child: ListView.separated(
                     shrinkWrap: true,
-                    itemCount: filterOptions.length,
+                    itemCount: 1 + _categories.length,
                     separatorBuilder: (context, index) => const Divider(height: 1),
                     itemBuilder: (context, index) {
-                      final item = filterOptions[index];
-                      final isSelected = _selectedCategory == item['cat'];
+                      if (index == 0) {
+                        final isSelected = _selectedCategorySlug == null;
+                        return ListTile(
+                          leading: Icon(
+                            Icons.restaurant_menu_rounded,
+                            color: isSelected
+                                ? AppColors.primary
+                                : AppColors.textSecondary,
+                          ),
+                          title: Text(
+                            'Semua Menu',
+                            style: AppTextStyles.bodyMedium.copyWith(
+                              fontWeight: isSelected
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                              color: isSelected
+                                  ? AppColors.primary
+                                  : AppColors.textPrimary,
+                            ),
+                          ),
+                          trailing: isSelected
+                              ? const Icon(Icons.check_circle_rounded,
+                                  color: AppColors.primary)
+                              : null,
+                          onTap: () {
+                            setState(() => _selectedCategorySlug = null);
+                            Navigator.pop(context);
+                          },
+                        );
+                      }
+
+                      final cat = _categories[index - 1];
+                      final isSelected = _selectedCategorySlug == cat.slug;
                       return ListTile(
                         leading: Icon(
-                          item['icon'] as IconData,
-                          color: isSelected ? AppColors.primary : AppColors.textSecondary,
+                          _iconForCategory(cat),
+                          color: isSelected
+                              ? AppColors.primary
+                              : AppColors.textSecondary,
                         ),
                         title: Text(
-                          item['label'] as String,
+                          cat.name,
                           style: AppTextStyles.bodyMedium.copyWith(
-                            fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                            color: isSelected ? AppColors.primary : AppColors.textPrimary,
+                            fontWeight: isSelected
+                                ? FontWeight.w700
+                                : FontWeight.w500,
+                            color: isSelected
+                                ? AppColors.primary
+                                : AppColors.textPrimary,
                           ),
                         ),
                         trailing: isSelected
-                            ? const Icon(Icons.check_circle_rounded, color: AppColors.primary)
+                            ? const Icon(Icons.check_circle_rounded,
+                                color: AppColors.primary)
                             : null,
                         onTap: () {
-                          setState(() {
-                            _selectedCategory = item['cat'] as String;
-                          });
+                          setState(() => _selectedCategorySlug = cat.slug);
                           Navigator.pop(context);
                         },
                       );
@@ -229,8 +372,12 @@ class _HomeScreenState extends State<HomeScreen> {
       backgroundColor: AppColors.background,
       body: SafeArea(
         bottom: false,
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(20, 12, 20, 100),
+        child: RefreshIndicator(
+          color: AppColors.primary,
+          onRefresh: _loadLiveCatalog,
+          child: SingleChildScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 100),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -251,6 +398,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                         const SizedBox(height: 2),
                         GestureDetector(
+                          key: widget.locationTourKey,
                           onTap: _pickMeetingPoint,
                           child: Row(
                             children: [
@@ -320,8 +468,9 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               const SizedBox(height: 20),
 
-              // ---------------- SEARCH BAR (FIGMA) ----------------
+              // ---------------- SEARCH BAR (terpisah dari filter kategori) ----------------
               Container(
+                key: widget.searchTourKey,
                 height: 48,
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 decoration: BoxDecoration(
@@ -347,44 +496,30 @@ class _HomeScreenState extends State<HomeScreen> {
                           Navigator.pushNamed(context, AppRoutes.search);
                         },
                         child: Text(
-                          _selectedCategory == 'Semua'
-                              ? 'Search products, katering, danus...'
-                              : 'Kategori: $_selectedCategory',
+                          'Cari menu, katering, atau dapur...',
                           style: AppTextStyles.bodyMedium.copyWith(
-                            color: _selectedCategory == 'Semua'
-                                ? AppColors.textMuted
-                                : AppColors.primary,
+                            color: AppColors.textMuted,
                             fontSize: 13,
-                            fontWeight: _selectedCategory == 'Semua'
-                                ? FontWeight.w400
-                                : FontWeight.w600,
+                            fontWeight: FontWeight.w400,
                           ),
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
                     ),
-                    if (_selectedCategory != 'Semua')
-                      GestureDetector(
-                        onTap: () => setState(() => _selectedCategory = 'Semua'),
-                        child: Padding(
-                          padding: const EdgeInsets.only(right: 8),
-                          child: Icon(Icons.close_rounded, color: AppColors.textMuted, size: 18),
-                        ),
-                      ),
                     // Tombol Kategori Tune Icon
                     GestureDetector(
                       onTap: _showCategoryFilterSheet,
                       child: Container(
                         padding: const EdgeInsets.all(4),
                         decoration: BoxDecoration(
-                          color: _selectedCategory != 'Semua'
+                          color: _selectedCategorySlug != null
                               ? AppColors.primarySoft
                               : Colors.transparent,
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Icon(
                           Icons.tune_rounded,
-                          color: _selectedCategory != 'Semua'
+                          color: _selectedCategorySlug != null
                               ? AppColors.primary
                               : AppColors.textPrimary,
                           size: 18,
@@ -396,263 +531,357 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               const SizedBox(height: 18),
 
-              // ---------------- CATEGORY PILLS (FIGMA) ----------------
+              // ---------------- CATEGORY PILLS (LIVE SERVER) ----------------
               SingleChildScrollView(
+                key: widget.categoryTourKey,
                 scrollDirection: Axis.horizontal,
                 child: Row(
-                  children: List.generate(_categories.length, (index) {
-                    final category = _categories[index];
-                    final isSelected = _selectedCategory == category;
-                    return Padding(
-                      padding: const EdgeInsets.only(right: 10),
-                      child: GestureDetector(
+                  children: [
+                    _buildCategoryPill(
+                      label: 'Semua',
+                      isSelected: _selectedCategorySlug == null,
+                      onTap: () => setState(() => _selectedCategorySlug = null),
+                    ),
+                    for (final cat in _categories)
+                      _buildCategoryPill(
+                        label: cat.name,
+                        icon: _iconForCategory(cat),
+                        isSelected: _selectedCategorySlug == cat.slug,
                         onTap: () {
                           setState(() {
-                            // Jika klik kategori yang sama, toggle kembali ke 'Semua'
-                            if (isSelected && category != 'Semua') {
-                              _selectedCategory = 'Semua';
+                            if (_selectedCategorySlug == cat.slug) {
+                              _selectedCategorySlug = null;
                             } else {
-                              _selectedCategory = category;
+                              _selectedCategorySlug = cat.slug;
                             }
                           });
                         },
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 200),
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                          decoration: BoxDecoration(
-                            color: isSelected ? AppColors.primary : AppColors.surface,
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(
-                              color: isSelected ? AppColors.primary : AppColors.cardBorder,
-                            ),
-                            boxShadow: isSelected
-                                ? [
-                                    BoxShadow(
-                                      color: AppColors.primary.withValues(alpha: 0.3),
-                                      blurRadius: 8,
-                                      offset: const Offset(0, 3),
-                                    ),
-                                  ]
-                                : null,
-                          ),
-                          child: Text(
-                            category,
-                            style: AppTextStyles.bodyMedium.copyWith(
-                              color: isSelected ? Colors.white : AppColors.textPrimary,
-                              fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                              fontSize: 13,
-                            ),
-                          ),
-                        ),
                       ),
-                    );
-                  }),
+                  ],
                 ),
               ),
               const SizedBox(height: 20),
 
-              // ---------------- PROMO BANNER CAROUSEL (FIGMA) ----------------
-              SizedBox(
-                width: double.infinity,
-                height: 172,
-                child: PageView.builder(
-                  controller: _bannerController,
-                  itemCount: _promoBanners.length,
-                  onPageChanged: (index) {
-                    setState(() => _currentBannerIndex = index);
-                  },
-                  itemBuilder: (context, index) {
-                    final banner = _promoBanners[index];
-                    final targetProduct = ProductData.mockProducts[banner['productIndex'] as int];
+              // ---------------- PROMO BANNER CAROUSEL (LIVE MYSQL) ----------------
+              if (_banners.isNotEmpty || _products.isNotEmpty) ...[
+                Builder(
+                  builder: (context) {
+                    final bannerCount = _banners.isNotEmpty
+                        ? _banners.length
+                        : (_products.length > 3 ? 3 : _products.length);
+                    return Column(
+                      children: [
+                        SizedBox(
+                          width: double.infinity,
+                          height: 172,
+                          child: PageView.builder(
+                            controller: _bannerController,
+                            itemCount: bannerCount,
+                            onPageChanged: (index) {
+                              setState(() => _currentBannerIndex = index);
+                            },
+                            itemBuilder: (context, index) {
+                              final liveBanner =
+                                  _banners.isNotEmpty ? _banners[index] : null;
+                              final menuBanner = _banners.isEmpty
+                                  ? _products[index]
+                                  : null;
 
-                    return Container(
-                      margin: const EdgeInsets.symmetric(horizontal: 2),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(20),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.1),
-                            blurRadius: 16,
-                            offset: const Offset(0, 6),
-                          ),
-                        ],
-                      ),
-                      child: Stack(
-                        children: [
-                          // Background Image
-                          Positioned.fill(
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(20),
-                              child: Image.asset(
-                                banner['image'] as String,
-                                fit: BoxFit.cover,
-                                errorBuilder: (context, error, stackTrace) => Container(
-                                  color: AppColors.primary,
-                                ),
-                              ),
-                            ),
-                          ),
-                          // Dark/Orange Gradient Overlay
-                          Positioned.fill(
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(20),
-                              child: Container(
+                              final imagePath =
+                                  liveBanner?.imageUrl ?? menuBanner!.image;
+                              final tag = liveBanner != null
+                                  ? (liveBanner.promoCode != null
+                                      ? 'PROMO ${liveBanner.promoCode}'
+                                      : 'BANNER RESMI')
+                                  : (menuBanner!.badgeText ?? 'MENU TERSEDIA');
+                              final title =
+                                  liveBanner?.title ?? menuBanner!.name;
+                              final subtitle = liveBanner != null
+                                  ? (liveBanner.merchantName ??
+                                      'KateringKita UB')
+                                  : menuBanner!.vendor;
+                              final isPromoBanner = liveBanner != null &&
+                                  liveBanner.target == 'promo' &&
+                                  liveBanner.promo != null;
+                              final cta = isPromoBanner
+                                  ? (liveBanner.promo!.claimed
+                                      ? 'Sudah Diklaim ✓'
+                                      : (_claimingBannerId == liveBanner.id
+                                          ? 'Mengklaim...'
+                                          : 'Klaim Promo →'))
+                                  : (liveBanner?.merchantSlug != null
+                                      ? 'Kunjungi Dapur →'
+                                      : (menuBanner != null
+                                          ? 'Pesan Sekarang →'
+                                          : 'Lihat Menu →'));
+
+                              return Container(
+                                margin:
+                                    const EdgeInsets.symmetric(horizontal: 2),
                                 decoration: BoxDecoration(
-                                  gradient: LinearGradient(
-                                    begin: Alignment.centerLeft,
-                                    end: Alignment.centerRight,
-                                    colors: [
-                                      const Color(0xFF1A130D).withValues(alpha: 0.92),
-                                      const Color(0xFF1A130D).withValues(alpha: 0.65),
-                                      Colors.transparent,
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                          // Banner Content
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(18, 14, 18, 14),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                  decoration: BoxDecoration(
-                                    color: AppColors.primary,
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: Text(
-                                    banner['tag'] as String,
-                                    style: AppTextStyles.badge.copyWith(
-                                      color: Colors.white,
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w800,
-                                      letterSpacing: 0.5,
+                                  borderRadius: BorderRadius.circular(20),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: Colors.black
+                                          .withValues(alpha: 0.1),
+                                      blurRadius: 16,
+                                      offset: const Offset(0, 6),
                                     ),
-                                  ),
+                                  ],
                                 ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  banner['title'] as String,
-                                  style: AppTextStyles.h2.copyWith(
-                                    color: Colors.white,
-                                    fontSize: 22,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  banner['subtitle'] as String,
-                                  style: AppTextStyles.bodySmall.copyWith(
-                                    color: const Color(0xFFFEF3C7),
-                                    fontWeight: FontWeight.w500,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                                const SizedBox(height: 12),
-                                GestureDetector(
-                                  onTap: () {
-                                    Navigator.pushNamed(
-                                      context,
-                                      AppRoutes.productDetail,
-                                      arguments: targetProduct,
-                                    );
-                                  },
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                                    decoration: BoxDecoration(
-                                      color: Colors.white,
-                                      borderRadius: BorderRadius.circular(16),
+                                child: Stack(
+                                  children: [
+                                    Positioned.fill(
+                                      child: ClipRRect(
+                                        borderRadius: BorderRadius.circular(20),
+                                        child: imagePath.startsWith('http')
+                                            ? Image.network(
+                                                imagePath,
+                                                fit: BoxFit.cover,
+                                                errorBuilder: (_, _, _) =>
+                                                    Container(
+                                                  color: AppColors.primary,
+                                                ),
+                                              )
+                                            : Image.asset(
+                                                imagePath,
+                                                fit: BoxFit.cover,
+                                                errorBuilder: (_, _, _) =>
+                                                    Container(
+                                                  color: AppColors.primary,
+                                                ),
+                                              ),
+                                      ),
                                     ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Text(
-                                          banner['cta'] as String,
-                                          style: AppTextStyles.bodySmall.copyWith(
-                                            color: AppColors.primary,
-                                            fontWeight: FontWeight.w700,
-                                            fontSize: 11,
+                                    Positioned.fill(
+                                      child: ClipRRect(
+                                        borderRadius: BorderRadius.circular(20),
+                                        child: Container(
+                                          decoration: BoxDecoration(
+                                            gradient: LinearGradient(
+                                              begin: Alignment.centerLeft,
+                                              end: Alignment.centerRight,
+                                              colors: [
+                                                const Color(0xFF1A130D)
+                                                    .withValues(alpha: 0.92),
+                                                const Color(0xFF1A130D)
+                                                    .withValues(alpha: 0.65),
+                                                Colors.transparent,
+                                              ],
+                                            ),
                                           ),
                                         ),
-                                      ],
+                                      ),
                                     ),
-                                  ),
+                                    Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                          18, 14, 18, 14),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        children: [
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                                horizontal: 10, vertical: 4),
+                                            decoration: BoxDecoration(
+                                              color: AppColors.primary,
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                            ),
+                                            child: Text(
+                                              tag,
+                                              style:
+                                                  AppTextStyles.badge.copyWith(
+                                                color: Colors.white,
+                                                fontSize: 10,
+                                                fontWeight: FontWeight.w800,
+                                                letterSpacing: 0.5,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(height: 8),
+                                          Text(
+                                            title,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: AppTextStyles.h2.copyWith(
+                                              color: Colors.white,
+                                              fontSize: 20,
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            subtitle,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: AppTextStyles.bodySmall
+                                                .copyWith(
+                                              color: const Color(0xFFFEF3C7),
+                                              fontWeight: FontWeight.w500,
+                                              fontSize: 12,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 12),
+                                          GestureDetector(
+                                            onTap: () {
+                                              if (isPromoBanner) {
+                                                _handleBannerPromoClaim(
+                                                  index,
+                                                  liveBanner,
+                                                );
+                                              } else if (liveBanner
+                                                      ?.merchantSlug !=
+                                                  null) {
+                                                Navigator.pushNamed(
+                                                  context,
+                                                  AppRoutes.storeProfile,
+                                                  arguments: {
+                                                    'name': liveBanner
+                                                            ?.merchantName ??
+                                                        '',
+                                                    'slug': liveBanner!
+                                                        .merchantSlug,
+                                                  },
+                                                );
+                                              } else if (menuBanner != null) {
+                                                Navigator.pushNamed(
+                                                  context,
+                                                  AppRoutes.productDetail,
+                                                  arguments: menuBanner,
+                                                );
+                                              } else if (liveBanner != null) {
+                                                Navigator.pushNamed(
+                                                  context,
+                                                  AppRoutes.search,
+                                                );
+                                              }
+                                            },
+                                            child: Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                      horizontal: 14,
+                                                      vertical: 6),
+                                              decoration: BoxDecoration(
+                                                color: Colors.white,
+                                                borderRadius:
+                                                    BorderRadius.circular(16),
+                                              ),
+                                              child: Text(
+                                                cta,
+                                                style: AppTextStyles.bodySmall
+                                                    .copyWith(
+                                                  color: AppColors.primary,
+                                                  fontWeight: FontWeight.w700,
+                                                  fontSize: 11,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
                                 ),
-                              ],
-                            ),
+                              );
+                            },
                           ),
-                        ],
-                      ),
+                        ),
+                        const SizedBox(height: 10),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: List.generate(bannerCount, (index) {
+                            final isSelected = _currentBannerIndex == index;
+                            return AnimatedContainer(
+                              duration: const Duration(milliseconds: 200),
+                              margin: const EdgeInsets.symmetric(horizontal: 3),
+                              width: isSelected ? 20 : 6,
+                              height: 6,
+                              decoration: BoxDecoration(
+                                color: isSelected
+                                    ? AppColors.primary
+                                    : AppColors.cardBorder,
+                                borderRadius: BorderRadius.circular(3),
+                              ),
+                            );
+                          }),
+                        ),
+                        const SizedBox(height: 18),
+                      ],
                     );
                   },
                 ),
-              ),
-              const SizedBox(height: 10),
-              // Dots Indicator
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: List.generate(_promoBanners.length, (index) {
-                  final isSelected = _currentBannerIndex == index;
-                  return AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    margin: const EdgeInsets.symmetric(horizontal: 3),
-                    width: isSelected ? 20 : 6,
-                    height: 6,
-                    decoration: BoxDecoration(
-                      color: isSelected ? AppColors.primary : AppColors.cardBorder,
-                      borderRadius: BorderRadius.circular(3),
-                    ),
-                  );
-                }),
-              ),
-              const SizedBox(height: 18),
+              ],
 
               // ---------------- DAFTAR MENU HEADER ----------------
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    _selectedCategory == 'Semua'
-                        ? 'Daftar Menu (${products.length})'
-                        : '$_selectedCategory (${products.length})',
-                    style: AppTextStyles.h3.copyWith(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                  Text(
-                    'Semua halal & higienis',
-                    style: AppTextStyles.bodySmall.copyWith(
-                      color: AppColors.textMuted,
-                      fontSize: 11,
-                    ),
-                  ),
-                ],
+              Text(
+                _selectedCategorySlug == null
+                    ? 'Daftar Menu (${products.length})'
+                    : '$_selectedCategoryLabel (${products.length})',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AppTextStyles.h3.copyWith(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
               const SizedBox(height: 14),
 
-              // ---------------- PRODUCT GRID (FIGMA) ----------------
-              if (products.isEmpty)
+              // ---------------- PRODUCT GRID (LIVE MYSQL) ----------------
+              if (_isLoading && _products.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 48),
+                  child: Center(child: CircularProgressIndicator()),
+                )
+              else if (_errorMessage != null && _products.isEmpty)
                 Container(
                   width: double.infinity,
                   padding: const EdgeInsets.symmetric(vertical: 40),
                   child: Column(
                     children: [
-                      Icon(Icons.search_off_rounded, size: 48, color: AppColors.textMuted),
+                      Icon(Icons.cloud_off_rounded,
+                          size: 48, color: AppColors.danger),
                       const SizedBox(height: 12),
                       Text(
-                        'Tidak ada menu dalam kategori ini',
+                        _errorMessage!,
+                        textAlign: TextAlign.center,
+                        style: AppTextStyles.bodyMedium.copyWith(
+                          color: AppColors.danger,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      ElevatedButton(
+                        onPressed: _loadLiveCatalog,
+                        child: const Text('Muat Ulang'),
+                      ),
+                    ],
+                  ),
+                )
+              else if (products.isEmpty)
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(vertical: 40),
+                  child: Column(
+                    children: [
+                      Icon(Icons.search_off_rounded,
+                          size: 48, color: AppColors.textMuted),
+                      const SizedBox(height: 12),
+                      Text(
+                        _selectedCategorySlug == null
+                            ? 'Belum ada menu tersedia saat ini'
+                            : 'Tidak ada menu dalam kategori ini',
                         style: AppTextStyles.h4.copyWith(fontSize: 14),
                       ),
-                      const SizedBox(height: 6),
-                      TextButton(
-                        onPressed: () => setState(() => _selectedCategory = 'Semua'),
-                        child: const Text('Tampilkan Semua Menu'),
-                      ),
+                      if (_selectedCategorySlug != null) ...[
+                        const SizedBox(height: 6),
+                        TextButton(
+                          onPressed: () =>
+                              setState(() => _selectedCategorySlug = null),
+                          child: const Text('Tampilkan Semua Menu'),
+                        ),
+                      ],
                     ],
                   ),
                 )
@@ -681,6 +910,62 @@ class _HomeScreenState extends State<HomeScreen> {
                     );
                   },
                 ),
+            ],
+          ),
+        ),
+      ),
+      ),
+    );
+  }
+
+  Widget _buildCategoryPill({
+    required String label,
+    IconData? icon,
+    required bool isSelected,
+    required VoidCallback onTap,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 10),
+      child: GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
+          decoration: BoxDecoration(
+            color: isSelected ? AppColors.primary : AppColors.surface,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: isSelected ? AppColors.primary : AppColors.cardBorder,
+            ),
+            boxShadow: isSelected
+                ? [
+                    BoxShadow(
+                      color: AppColors.primary.withValues(alpha: 0.3),
+                      blurRadius: 8,
+                      offset: const Offset(0, 3),
+                    ),
+                  ]
+                : null,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon != null) ...[
+                Icon(
+                  icon,
+                  size: 16,
+                  color: isSelected ? Colors.white : AppColors.primary,
+                ),
+                const SizedBox(width: 6),
+              ],
+              Text(
+                label,
+                style: AppTextStyles.bodyMedium.copyWith(
+                  color: isSelected ? Colors.white : AppColors.textPrimary,
+                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                  fontSize: 13,
+                ),
+              ),
             ],
           ),
         ),
