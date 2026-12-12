@@ -5,6 +5,7 @@ class ProductModel {
   final double rating;
   final int reviewCount;
   final String image;
+  final List<String> gallery;
   final String? badgeText;
   final String badgeType; // 'quota', 'available'
   final String vendor;
@@ -12,6 +13,14 @@ class ProductModel {
   final List<String> options;
   final bool isLiked;
   final String category; // 'danusan', 'manis', 'katering', 'snack'
+  final String categorySlug;
+  final String categoryName;
+  final int? backendMenuId;
+  final int? merchantId;
+  final String? merchantSlug;
+  final bool isMerchantOpen;
+  final int? availableQuota;
+  final String? unitLabel;
 
   const ProductModel({
     required this.id,
@@ -20,6 +29,7 @@ class ProductModel {
     required this.rating,
     required this.reviewCount,
     required this.image,
+    this.gallery = const [],
     this.badgeText,
     this.badgeType = 'available',
     required this.vendor,
@@ -27,7 +37,151 @@ class ProductModel {
     this.options = const [],
     this.isLiked = false,
     this.category = 'danusan',
+    this.categorySlug = '',
+    this.categoryName = '',
+    this.backendMenuId,
+    this.merchantId,
+    this.merchantSlug,
+    this.isMerchantOpen = true,
+    this.availableQuota,
+    this.unitLabel,
   });
+
+  /// Nilai placeholder kosong sebelum argumen/data server selesai dimuat (bukan produk dummy).
+  static const ProductModel empty = ProductModel(
+    id: '',
+    name: '',
+    price: 0,
+    rating: 0,
+    reviewCount: 0,
+    image: '',
+    vendor: '',
+    description: '',
+  );
+
+  /// Pemetaan gambar aset ketika baris menu di MySQL belum memiliki `image_url`.
+  static String defaultAssetForName(String name, String categorySlug) {
+    final lower = name.toLowerCase();
+    if (lower.contains('lumpia')) return 'assets/images/lumpia_diego.png';
+    if (lower.contains('martabak')) return 'assets/images/martabak.png';
+    if (lower.contains('donat')) return 'assets/images/donat_surgawi.png';
+    if (lower.contains('risol')) return 'assets/images/risoles.png';
+    if (lower.contains('nasi') ||
+        lower.contains('ayam') ||
+        lower.contains('bento')) {
+      return 'assets/images/nasi_kuning.png';
+    }
+    if (categorySlug == 'martabak') return 'assets/images/martabak.png';
+    if (categorySlug == 'snack') return 'assets/images/risoles.png';
+    if (categorySlug == 'danusan') return 'assets/images/lumpia_diego.png';
+    return 'assets/images/nasi_kuning.png';
+  }
+
+  /// Konversi respons JSON `/api/v1/menus` (atau `/api/v1/menus/:id`) menjadi [ProductModel].
+  factory ProductModel.fromBackendJson(Map<String, dynamic> json) {
+    final menuId = (json['id'] as num?)?.toInt() ?? 0;
+    final name = (json['name'] ?? 'Menu Katering').toString();
+    final price = (json['price'] as num?)?.toDouble() ?? 0;
+    final available = (json['available'] as num?)?.toInt() ?? 0;
+    final badge = (json['badge'] ?? 'available').toString();
+    final unitLabel = (json['unit_label'] ?? 'porsi').toString();
+    final ratingAvg = (json['rating_avg'] as num?)?.toDouble() ?? 0.0;
+    final ratingCount = (json['rating_count'] as num?)?.toInt() ?? 0;
+
+    final catMap = json['category'] is Map<String, dynamic>
+        ? json['category'] as Map<String, dynamic>
+        : const <String, dynamic>{};
+    final catSlug =
+        (catMap['slug'] ?? 'danusan').toString().trim().toLowerCase();
+    final catName = (catMap['name'] ?? '').toString().trim();
+
+    final merMap = json['merchant'] is Map<String, dynamic>
+        ? json['merchant'] as Map<String, dynamic>
+        : const <String, dynamic>{};
+    final merId = (merMap['id'] as num?)?.toInt();
+    final merSlug = merMap['slug']?.toString();
+    final merName = (merMap['business_name'] ?? 'Mitra KateringKita').toString();
+
+    final rawImage = json['image_url']?.toString().trim();
+    final image = (rawImage != null && rawImage.isNotEmpty)
+        ? rawImage
+        : defaultAssetForName(name, catSlug);
+
+    final parsedGallery = <String>[];
+    final rawGallery = json['gallery'];
+    if (rawGallery is List) {
+      for (final g in rawGallery) {
+        final s = g?.toString().trim();
+        if (s != null && s.isNotEmpty) parsedGallery.add(s);
+      }
+    }
+
+    String mappedCategory = 'danusan';
+    if (catSlug == 'martabak') {
+      mappedCategory = 'manis';
+    } else if (catSlug == 'nasi-box' ||
+        catSlug == 'ayam' ||
+        catSlug == 'paket-acara') {
+      mappedCategory = 'katering';
+    } else if (catSlug == 'snack') {
+      mappedCategory = 'snack';
+    }
+
+    String badgeText;
+    String badgeType;
+    if (badge == 'sold_out' || available <= 0) {
+      badgeText = 'Habis';
+      badgeType = 'quota';
+    } else if (badge == 'low_stock' || available <= 10) {
+      badgeText = '🔥 Sisa $available Porsi';
+      badgeType = 'quota';
+    } else if (badge == 'preorder') {
+      badgeText = 'Pre-Order';
+      badgeType = 'available';
+    } else {
+      badgeText = 'Tersedia ($available)';
+      badgeType = 'available';
+    }
+
+    final rawOptions = json['options'];
+    final parsedOptions = <String>[];
+    if (rawOptions is List) {
+      for (final o in rawOptions) {
+        if (o is Map && o['name'] != null) {
+          parsedOptions.add(o['name'].toString());
+        } else if (o is String) {
+          parsedOptions.add(o);
+        }
+      }
+    }
+
+    return ProductModel(
+      id: 'menu-$menuId',
+      name: name,
+      price: price,
+      rating: ratingAvg > 0 ? ratingAvg : 0.0,
+      reviewCount: ratingCount,
+      image: image,
+      gallery: parsedGallery,
+      badgeText: badgeText,
+      badgeType: badgeType,
+      vendor: merName,
+      description: (json['description']?.toString().trim().isNotEmpty == true)
+          ? json['description'].toString().trim()
+          : '$name dari $merName ($unitLabel).',
+      options: parsedOptions.isNotEmpty ? parsedOptions : const ['Standar'],
+      isLiked: json['is_favorite'] == true,
+      category: mappedCategory,
+      categorySlug: catSlug,
+      categoryName: catName,
+      backendMenuId: menuId,
+      merchantId: merId,
+      merchantSlug: merSlug,
+      isMerchantOpen: merMap['is_open'] != false,
+      availableQuota: available,
+      unitLabel: unitLabel,
+    );
+  }
 
   ProductModel copyWith({
     String? id,
@@ -36,13 +190,22 @@ class ProductModel {
     double? rating,
     int? reviewCount,
     String? image,
+    List<String>? gallery,
     String? badgeText,
-    String badgeType = 'available',
+    String? badgeType,
     String? vendor,
     String? description,
     List<String>? options,
     bool? isLiked,
     String? category,
+    String? categorySlug,
+    String? categoryName,
+    int? backendMenuId,
+    int? merchantId,
+    String? merchantSlug,
+    bool? isMerchantOpen,
+    int? availableQuota,
+    String? unitLabel,
   }) {
     return ProductModel(
       id: id ?? this.id,
@@ -51,108 +214,22 @@ class ProductModel {
       rating: rating ?? this.rating,
       reviewCount: reviewCount ?? this.reviewCount,
       image: image ?? this.image,
+      gallery: gallery ?? this.gallery,
       badgeText: badgeText ?? this.badgeText,
-      badgeType: badgeType,
+      badgeType: badgeType ?? this.badgeType,
       vendor: vendor ?? this.vendor,
       description: description ?? this.description,
       options: options ?? this.options,
       isLiked: isLiked ?? this.isLiked,
       category: category ?? this.category,
+      categorySlug: categorySlug ?? this.categorySlug,
+      categoryName: categoryName ?? this.categoryName,
+      backendMenuId: backendMenuId ?? this.backendMenuId,
+      merchantId: merchantId ?? this.merchantId,
+      merchantSlug: merchantSlug ?? this.merchantSlug,
+      isMerchantOpen: isMerchantOpen ?? this.isMerchantOpen,
+      availableQuota: availableQuota ?? this.availableQuota,
+      unitLabel: unitLabel ?? this.unitLabel,
     );
-  }
-}
-
-class ProductData {
-  static const ProductModel defaultProduct = ProductModel(
-    id: 'prod-001',
-    name: 'Lumpia Diego',
-    price: 25000,
-    rating: 4.6,
-    reviewCount: 120,
-    image: 'assets/images/lumpia_diego.png',
-    badgeText: '🔥 Sisa 8 Porsi',
-    badgeType: 'quota',
-    vendor: 'Diego Katering',
-    description:
-        'Lumpia goreng super renyah khas Diego Katering, isian rebung manis, telur orak-arik, dan daging ayam gurih dengan saus tauco bawang spesial.',
-    options: ['Sambal Pisah', 'Ekstra Cabai Rawit', 'Goreng Hangat'],
-    isLiked: true,
-    category: 'danusan',
-  );
-
-  static final List<ProductModel> mockProducts = [
-    defaultProduct,
-    const ProductModel(
-      id: 'prod-002',
-      name: 'Martabak Manis',
-      price: 35000,
-      rating: 4.8,
-      reviewCount: 85,
-      image: 'assets/images/martabak.png',
-      badgeText: 'Tersedia',
-      badgeType: 'available',
-      vendor: 'Martabak Pecenongan',
-      description: 'Martabak manis tebal empuk dengan aneka topping keju, coklat, dan kacang gurih.',
-      options: ['Keju Spesial', 'Coklat Leleh', 'Kacang'],
-      isLiked: true,
-      category: 'manis',
-    ),
-    const ProductModel(
-      id: 'prod-003',
-      name: 'Nasi Kuning Slamet',
-      price: 20000,
-      rating: 4.9,
-      reviewCount: 210,
-      image: 'assets/images/nasi_kuning.png',
-      badgeText: '🔥 Sisa 5 Porsi',
-      badgeType: 'quota',
-      vendor: 'Dapur Slamet',
-      description: 'Nasi kuning wangi rempah dengan suwiran ayam, sambal balado tempe orek, dan telur iris.',
-      options: ['Sambal Tambah', 'Telur Utuh'],
-      isLiked: false,
-      category: 'katering',
-    ),
-    const ProductModel(
-      id: 'prod-004',
-      name: 'Donat Surgawi',
-      price: 15000,
-      rating: 4.7,
-      reviewCount: 95,
-      image: 'assets/images/donat_surgawi.png',
-      badgeText: 'Tersedia',
-      badgeType: 'available',
-      vendor: 'Surgawi Bakery',
-      description: 'Donat kentang empuk bertabur gula salju dan glaze rasa premium.',
-      options: ['Glaze Cokelat', 'Gula Halus'],
-      isLiked: true,
-      category: 'manis',
-    ),
-    const ProductModel(
-      id: 'prod-005',
-      name: 'Risoles Bu Tima',
-      price: 18000,
-      rating: 4.8,
-      reviewCount: 110,
-      image: 'assets/images/risoles.png',
-      badgeText: 'Tersedia',
-      badgeType: 'available',
-      vendor: 'Dapur Bu Tima',
-      description: 'Risoles mayo lumer isi daging asap, telur rebus, dan saus mayo creamy gurih.',
-      options: ['Cabe Rawit Segar', 'Saus Keju'],
-      isLiked: true,
-      category: 'danusan',
-    ),
-  ];
-
-  static ProductModel getProductByName(String name) {
-    // Pesanan multi-menu disimpan sebagai "Menu A + 2 menu lain": ambil menu pertama.
-    final lookup = name.split(' + ').first;
-    try {
-      return mockProducts.firstWhere(
-        (p) => p.name.trim().toLowerCase() == lookup.trim().toLowerCase(),
-      );
-    } catch (_) {
-      return defaultProduct;
-    }
   }
 }

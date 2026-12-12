@@ -1,8 +1,11 @@
+// penyimpan titik lokasi pengantaran aktif, riwayat lokasi, & buku alamat favorit
+// datanya dipisah per akun (berdasarkan email sesi) biar gak kecampur pas ganti akun
+
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'token_store.dart';
 
-/// Model ringkas untuk menyimpan entri lokasi di SharedPreferences per akun user
+// cetakan data 1 entri lokasi buat disimpen dalam bentuk JSON di SharedPreferences
 class StoredLocationEntry {
   final String id;
   final String name;
@@ -26,6 +29,7 @@ class StoredLocationEntry {
     this.updatedAt = 'Baru saja',
   });
 
+  // ubah objek lokasi jadi Map biar gampang di-encode jadi teks JSON
   Map<String, dynamic> toJson() => {
         'id': id,
         'name': name,
@@ -38,6 +42,7 @@ class StoredLocationEntry {
         'updatedAt': updatedAt,
       };
 
+  // bangun lagi objek lokasi dari Map JSON (kalo koordinat hilang, pakai default Malang)
   factory StoredLocationEntry.fromJson(Map<String, dynamic> json) {
     return StoredLocationEntry(
       id: (json['id'] ?? '').toString(),
@@ -57,35 +62,36 @@ class StoredLocationEntry {
   }
 }
 
-/// Pengaturan lokasi pengantaran & riwayat lokasi yang terikat per akun user (email sesi).
+// gudang pengaturan alamat pengantaran & riwayat lokasi yang terikat ke akun aktif
 class SettingsStore {
   static final _prefs = SharedPreferencesAsync();
 
+  // teks & koordinat default (area Kota Malang) pas user belum pernah set alamat
   static const defaultMeetingPoint = 'Pilih Lokasi Pengantaran';
   static const defaultMeetingAddress =
       'Belum ada lokasi yang diatur. Ketuk untuk memilih titik lokasi di peta.';
   static const defaultLat = -7.9467;
   static const defaultLng = 112.6138;
 
+  // bikin akhiran kunci unik dari email user biar data tiap akun gak tabrakan
   static Future<String> _userScope() async {
     final email = await TokenStore.readSessionEmail();
+    // kalo belum login, masukin ke ruang 'guest'
     if (email == null || email.trim().isEmpty) {
       return 'guest';
     }
+    // ganti karakter selain huruf/angka jadi underscore biar aman buat nama key
     return email.trim().toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '_');
   }
 
-  /// Cek apakah user saat ini sudah pernah mengatur lokasi minimal 1 kali
+  // cek apakah user sekarang udah pernah ngatur titik pengantaran minimal 1 kali
   static Future<bool> hasUserSetLocation() async {
     final scope = await _userScope();
     final saved = await _prefs.getString('loc_active_name_$scope');
     return saved != null && saved.trim().isNotEmpty;
   }
 
-  /// Simpan lokasi aktif yang dikonfirmasi user.
-  /// Jika sebelumnya user sudah punya lokasi aktif yang BERBEDA, maka lokasi lama
-  /// otomatis masuk ke Riwayat Lokasi. Jika baru pertama kali set lokasi (1 lokasi),
-  /// maka Riwayat Lokasi tetap kosong!
+  // simpan titik lokasi aktif baru; kalo sebelumnya udah ada yang beda, lempar yang lama ke riwayat
   static Future<void> saveMeetingPoint(
     String value, {
     String? fullAddress,
@@ -95,16 +101,17 @@ class SettingsStore {
   }) async {
     final scope = await _userScope();
     final cleanName = value.trim();
+    // nama lokasinya kosong, gak usah disimpen
     if (cleanName.isEmpty) return;
 
+    // baca dulu data lokasi aktif yang lama sebelum ditimpa
     final prevName = await _prefs.getString('loc_active_name_$scope');
     final prevAddr = await _prefs.getString('loc_active_addr_$scope');
     final prevLat = await _prefs.getDouble('loc_active_lat_$scope');
     final prevLng = await _prefs.getDouble('loc_active_lng_$scope');
     final prevDist = await _prefs.getString('loc_active_dist_$scope');
 
-    // Jika sebelumnya sudah ada lokasi aktif dan BERBEDA dari lokasi baru,
-    // pindahkan lokasi sebelumnya ke dalam Riwayat Lokasi!
+    // kalo lokasi lama ada dan beda dari yang baru, pindahin lokasi lama ke daftar riwayat
     if (prevName != null &&
         prevName.trim().isNotEmpty &&
         prevName.trim().toLowerCase() != cleanName.toLowerCase()) {
@@ -119,7 +126,7 @@ class SettingsStore {
         updatedAt: 'Pernah digunakan',
       );
 
-      // Hindari duplikat nama lokasi di riwayat, dan jangan masukkan lokasi yang sedang aktif sekarang
+      // buang yang namanya kembar & jangan sampai lokasi aktif sekarang ikut nongol di riwayat
       historyList.removeWhere(
         (e) =>
             e.name.trim().toLowerCase() == prevName.trim().toLowerCase() ||
@@ -127,12 +134,11 @@ class SettingsStore {
       );
       historyList.insert(0, prevEntry);
 
-      // Batasi maksimal 10 riwayat terakhir agar tetap ringan
+      // mentok simpan 10 riwayat terakhir aja biar storage gak penuh
       final trimmed = historyList.take(10).toList();
       await _saveHistoryRaw(scope, trimmed);
     } else {
-      // Pastikan jika lokasi baru sama dengan salah satu item di riwayat, hapus dari riwayat
-      // sehingga riwayat hanya berisi lokasi-lokasi sebelumnya (jika baru 1 lokasi total, riwayat kosong)
+      // kalo lokasi baru kebetulan ada di daftar riwayat, hapus dari situ biar gak dobel
       final historyList = await loadLocationHistory();
       final beforeLen = historyList.length;
       historyList.removeWhere(
@@ -143,7 +149,7 @@ class SettingsStore {
       }
     }
 
-    // Simpan lokasi aktif terbaru milik user ini
+    // baru deh simpan detail lokasi aktif terbaru milik user ini ke storage
     await _prefs.setString('loc_active_name_$scope', cleanName);
     if (fullAddress != null && fullAddress.isNotEmpty) {
       await _prefs.setString('loc_active_addr_$scope', fullAddress);
@@ -159,6 +165,7 @@ class SettingsStore {
     }
   }
 
+  // ambil nama titik pengantaran aktif; kalo belum diatur kasih teks ajakan default
   static Future<String> loadMeetingPoint() async {
     final scope = await _userScope();
     final saved = await _prefs.getString('loc_active_name_$scope');
@@ -168,6 +175,7 @@ class SettingsStore {
     return saved;
   }
 
+  // ambil teks alamat lengkap aktif; kalo kosong balikin pesan default
   static Future<String> loadMeetingAddress() async {
     final scope = await _userScope();
     final saved = await _prefs.getString('loc_active_addr_$scope');
@@ -177,6 +185,7 @@ class SettingsStore {
     return saved;
   }
 
+  // ambil pasangan koordinat (lat, lng) aktif, fallback ke titik default Malang
   static Future<(double, double)> loadMeetingCoordinates() async {
     final scope = await _userScope();
     final lat = await _prefs.getDouble('loc_active_lat_$scope') ?? defaultLat;
@@ -186,11 +195,14 @@ class SettingsStore {
 
   // ---------------- RIWAYAT LOKASI PER USER ----------------
 
+  // baca daftar riwayat lokasi dari string JSON di storage lokal
   static Future<List<StoredLocationEntry>> loadLocationHistory() async {
     final scope = await _userScope();
     final raw = await _prefs.getString('loc_history_list_$scope');
+    // belum ada riwayat sama sekali, balikin list kosong
     if (raw == null || raw.isEmpty) return [];
     try {
+      // bongkar JSON jadi list objek StoredLocationEntry
       final decoded = jsonDecode(raw);
       if (decoded is List) {
         return decoded
@@ -199,9 +211,11 @@ class SettingsStore {
             .toList();
       }
     } catch (_) {}
+    // kalo JSON rusak atau gagal decode, amanin balikin kosong aja
     return [];
   }
 
+  // ubah list riwayat jadi string JSON lalu tulis ke SharedPreferences
   static Future<void> _saveHistoryRaw(
     String scope,
     List<StoredLocationEntry> entries,
@@ -210,6 +224,7 @@ class SettingsStore {
     await _prefs.setString('loc_history_list_$scope', raw);
   }
 
+  // hapus satu item riwayat lokasi tertentu berdasarkan ID-nya
   static Future<void> deleteHistoryEntry(String id) async {
     final scope = await _userScope();
     final list = await loadLocationHistory();
@@ -217,6 +232,7 @@ class SettingsStore {
     await _saveHistoryRaw(scope, list);
   }
 
+  // hapus total semua riwayat lokasi milik user yang lagi login
   static Future<void> clearLocationHistory() async {
     final scope = await _userScope();
     await _prefs.remove('loc_history_list_$scope');
@@ -224,11 +240,13 @@ class SettingsStore {
 
   // ---------------- ALAMAT FAVORIT TERSIMPAN PER USER ----------------
 
+  // baca daftar alamat tersimpan (rumah, kantor, kos, dll) dari JSON lokal
   static Future<List<StoredLocationEntry>> loadSavedAddresses() async {
     final scope = await _userScope();
     final raw = await _prefs.getString('loc_saved_addresses_$scope');
     if (raw == null || raw.isEmpty) return [];
     try {
+      // decode teks JSON jadi list alamat favorit
       final decoded = jsonDecode(raw);
       if (decoded is List) {
         return decoded
@@ -240,6 +258,7 @@ class SettingsStore {
     return [];
   }
 
+  // simpan seluruh buku alamat tersimpan milik user dalam format JSON
   static Future<void> saveAddressBook(List<StoredLocationEntry> entries) async {
     final scope = await _userScope();
     final raw = jsonEncode(entries.map((e) => e.toJson()).toList());
