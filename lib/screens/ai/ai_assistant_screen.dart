@@ -1,20 +1,24 @@
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
 
 import '../../core/app_colors.dart';
+import '../../core/app_currency.dart';
 import '../../core/app_routes.dart';
-import '../../data/app_database.dart';
 import '../../data/auth_repository.dart';
 import '../../models/ai_recommendation_model.dart';
+import '../../models/cart_item.dart';
 import '../../models/product_model.dart';
+import '../../services/api_client.dart';
+import '../../services/catalog_service.dart';
 import '../../services/gemini_service.dart';
 
 class _ProductCategoryOption {
+  final String? slug;
   final String title;
   final String subtitle;
   final IconData icon;
 
   const _ProductCategoryOption({
+    this.slug,
     required this.title,
     required this.subtitle,
     required this.icon,
@@ -22,7 +26,16 @@ class _ProductCategoryOption {
 }
 
 class AIAssistantScreen extends StatefulWidget {
-  const AIAssistantScreen({super.key});
+  final GlobalKey? parameterTourKey;
+  final GlobalKey? focusTourKey;
+  final VoidCallback? onShowGuide;
+
+  const AIAssistantScreen({
+    super.key,
+    this.parameterTourKey,
+    this.focusTourKey,
+    this.onShowGuide,
+  });
 
   @override
   State<AIAssistantScreen> createState() => _AIAssistantScreenState();
@@ -31,15 +44,14 @@ class AIAssistantScreen extends StatefulWidget {
 class _AIAssistantScreenState extends State<AIAssistantScreen> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final ScrollController _scrollController = ScrollController();
-  final TextEditingController _modalController =
-      TextEditingController(text: '500.000');
-  final TextEditingController _targetController =
-      TextEditingController(text: '50 Porsi');
+  final TextEditingController _modalController = TextEditingController();
+  final TextEditingController _targetController = TextEditingController();
   final TextEditingController _chatController = TextEditingController();
   final FocusNode _chatFocusNode = FocusNode();
 
   String _userName = 'Abdurrahim';
-  String _selectedProductType = 'Snack Basah';
+  String _selectedProductType = 'Semua Kategori';
+  String? _selectedCategorySlug;
   int _selectedPriority = 0; // 0: Profit Maksimal, 1: Variasi Menu
 
   bool _hasRecommendation = false;
@@ -49,31 +61,12 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> {
   String _currentSessionId = '';
   List<AIChatSession> _chatSessions = [];
 
-  static const List<_ProductCategoryOption> _categoryOptions = [
+  List<_ProductCategoryOption> _categoryOptions = const [
     _ProductCategoryOption(
-      title: 'Snack Basah',
-      subtitle: 'Risoles mayo, lumpia goreng, mochi & cheese roll',
-      icon: Icons.bakery_dining_rounded,
-    ),
-    _ProductCategoryOption(
-      title: 'Nasi Kotak / Bento',
-      subtitle: 'Nasi goreng spesial, nasi kuning & paket makan berat',
-      icon: Icons.rice_bowl_rounded,
-    ),
-    _ProductCategoryOption(
-      title: 'Kue & Pastry',
-      subtitle: 'Martabak manis, donat kentang & kue basah',
-      icon: Icons.cake_rounded,
-    ),
-    _ProductCategoryOption(
-      title: 'Minuman Segar',
-      subtitle: 'Es kopi susu, teh tarik & minuman cup acara',
-      icon: Icons.local_cafe_rounded,
-    ),
-    _ProductCategoryOption(
-      title: 'Paket Prasmanan',
-      subtitle: 'Hidangan lengkap untuk seminar & rapat besar',
-      icon: Icons.dinner_dining_rounded,
+      slug: null,
+      title: 'Semua Kategori',
+      subtitle: 'Biarkan AI memilihkan menu terbaik dari semua kategori',
+      icon: Icons.restaurant_menu_rounded,
     ),
   ];
 
@@ -85,6 +78,7 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> {
     super.initState();
     _currentSessionId = 'session-${DateTime.now().millisecondsSinceEpoch}';
     _loadUserName();
+    _loadCategories();
     _initDefaultPackage();
     _loadChatHistory();
 
@@ -104,33 +98,67 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> {
 
   void _initDefaultPackage() {
     _currentPackage = const AIRecommendationPackage(
-      items: [
-        RecommendationItem(
-          title: 'Risoles Mayo Lumer Spesial (200 Porsi)',
-          pricePerPcs: '2.200',
-          vendor: 'Dapur Bu Tima',
-          imagePath: 'assets/images/risoles.png',
-        ),
-      ],
-      modalTerpakai: 'Rp 440.000',
-      sisaModal: 'Rp 60.000',
-      saranHargaJual: 'Rp 4.500',
-      estimasiProfit: '+105%\n(Rp 460.000)',
-      roiLabel: 'Optimal ROI',
-      totalModalValue: 440000.0,
-      explanation:
-          'Fokus pada 1 menu dengan margin keuntungan tertinggi (Risoles Mayo) untuk memaksimalkan total profit.',
+      items: [],
+      modalTerpakai: 'Rp 0',
+      sisaModal: 'Rp 0',
+      saranHargaJual: 'Rp 0',
+      estimasiProfit: '+0%\n(Rp 0)',
+      roiLabel: 'Siap Dihitung',
+      totalModalValue: 0.0,
     );
   }
 
-  Future<void> _loadUserName() async {
-    final user = await AuthRepository(context.read<AppDb>()).currentUser();
-    if (!mounted) return;
-    if (user != null && user.fullName.isNotEmpty) {
+  Future<void> _loadCategories() async {
+    try {
+      final cats = await CatalogService.fetchCategories();
+      if (!mounted || cats.isEmpty) return;
       setState(() {
-        _userName = user.fullName.split(' ').first;
+        _categoryOptions = [
+          const _ProductCategoryOption(
+            slug: null,
+            title: 'Semua Kategori',
+            subtitle: 'Biarkan AI memilihkan menu terbaik dari semua kategori',
+            icon: Icons.restaurant_menu_rounded,
+          ),
+          ...cats.map(
+            (c) => _ProductCategoryOption(
+              slug: c.slug,
+              title: c.name,
+              subtitle: 'Menu kategori ${c.name} yang tersedia di server',
+              icon: _iconForCategorySlug(c.slug, c.icon),
+            ),
+          ),
+        ];
       });
+    } catch (_) {}
+  }
+
+  static IconData _iconForCategorySlug(String slug, String iconKey) {
+    final s = '${slug.toLowerCase()} ${iconKey.toLowerCase()}';
+    if (s.contains('nasi')) return Icons.rice_bowl_rounded;
+    if (s.contains('ayam')) return Icons.set_meal_rounded;
+    if (s.contains('martabak')) return Icons.cake_rounded;
+    if (s.contains('snack') || s.contains('kue')) {
+      return Icons.bakery_dining_rounded;
     }
+    if (s.contains('minum')) return Icons.local_cafe_rounded;
+    if (s.contains('paket') || s.contains('acara')) {
+      return Icons.dinner_dining_rounded;
+    }
+    if (s.contains('danus')) return Icons.storefront_rounded;
+    return Icons.fastfood_rounded;
+  }
+
+  Future<void> _loadUserName() async {
+    try {
+      final user = await const AuthRepository().currentUser();
+      if (!mounted) return;
+      if (user != null && user.fullName.isNotEmpty) {
+        setState(() {
+          _userName = user.fullName.split(' ').first;
+        });
+      }
+    } catch (_) {}
   }
 
   Future<void> _loadChatHistory() async {
@@ -153,16 +181,23 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> {
       } else {
         final modeLabel =
             _selectedPriority == 0 ? 'Profit Maksimal' : 'Variasi Menu';
-        sessionTitle = '$modeLabel • Rp ${_modalController.text.trim()}';
+        final modalLabel = _modalController.text.trim();
+        sessionTitle = modalLabel.isNotEmpty
+            ? '$modeLabel • Rp $modalLabel'
+            : modeLabel;
       }
     }
 
+    final modalTextClean = _modalController.text.trim();
     final session = AIChatSession(
       id: _currentSessionId,
       title: sessionTitle,
-      subtitle: '$_selectedProductType • Rp ${_modalController.text.trim()}',
+      subtitle: modalTextClean.isNotEmpty
+          ? '$_selectedProductType • Rp $modalTextClean'
+          : _selectedProductType,
       updatedAt: 'Baru saja',
       selectedProductType: _selectedProductType,
+      selectedCategorySlug: _selectedCategorySlug,
       modalText: _modalController.text.trim(),
       targetText: _targetController.text.trim(),
       selectedPriority: _selectedPriority,
@@ -187,9 +222,10 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> {
     _syncCurrentSessionToHistory();
     setState(() {
       _currentSessionId = 'session-${DateTime.now().millisecondsSinceEpoch}';
-      _selectedProductType = 'Snack Basah';
-      _modalController.text = '500.000';
-      _targetController.text = '50 Porsi';
+      _selectedProductType = 'Semua Kategori';
+      _selectedCategorySlug = null;
+      _modalController.clear();
+      _targetController.clear();
       _selectedPriority = 0;
       _hasRecommendation = false;
       _chatMessages.clear();
@@ -209,6 +245,7 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> {
     setState(() {
       _currentSessionId = session.id;
       _selectedProductType = session.selectedProductType;
+      _selectedCategorySlug = session.selectedCategorySlug;
       _modalController.text = session.modalText;
       _targetController.text = session.targetText;
       _selectedPriority = session.selectedPriority;
@@ -256,33 +293,89 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> {
 
   Future<void> _generateRecommendation() async {
     FocusScope.of(context).unfocus();
+
+    final rawModal = _modalController.text.replaceAll(RegExp(r'[^0-9]'), '');
+    final modal = double.tryParse(rawModal) ?? 0.0;
+    if (modal < 1000) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Masukkan Total Modal terlebih dahulu (minimal Rp 1.000).',
+            ),
+            backgroundColor: AppColors.warning,
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      return;
+    }
+
+    final rawPorsi = _targetController.text.replaceAll(RegExp(r'[^0-9]'), '');
+    final targetPorsi = int.tryParse(rawPorsi) ?? 0;
+
     setState(() {
       _isLoadingRecommendation = true;
     });
 
-    final rawModal = _modalController.text.replaceAll(RegExp(r'[^0-9]'), '');
-    final modal = double.tryParse(rawModal) ?? 500000.0;
+    try {
+      List<ProductModel> catalog;
+      try {
+        catalog = await CatalogService.fetchMenus();
+      } catch (_) {
+        if (CatalogService.cachedMenus.isNotEmpty) {
+          catalog = CatalogService.cachedMenus;
+        } else {
+          rethrow;
+        }
+      }
 
-    final rawPorsi = _targetController.text.replaceAll(RegExp(r'[^0-9]'), '');
-    final targetPorsi = int.tryParse(rawPorsi) ?? 50;
+      final aiResult = await GeminiService.generateRecommendation(
+        modal: modal,
+        targetPorsi: targetPorsi,
+        productType: _selectedProductType,
+        priority: _selectedPriority,
+        catalog: catalog,
+        categorySlug: _selectedCategorySlug,
+      );
 
-    final aiResult = await GeminiService.generateRecommendation(
-      modal: modal,
-      targetPorsi: targetPorsi,
-      productType: _selectedProductType,
-      priority: _selectedPriority,
-      catalog: ProductData.mockProducts,
-    );
+      if (!mounted) return;
 
-    if (!mounted) return;
+      if (aiResult.items.isEmpty) {
+        setState(() {
+          _isLoadingRecommendation = false;
+          _hasRecommendation = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              aiResult.explanation ??
+                  'Belum ada menu aktif yang tersedia di server saat ini.',
+            ),
+            backgroundColor: AppColors.warning,
+          ),
+        );
+        return;
+      }
 
-    setState(() {
-      _currentPackage = aiResult;
-      _isLoadingRecommendation = false;
-      _hasRecommendation = true;
-    });
+      setState(() {
+        _currentPackage = aiResult;
+        _isLoadingRecommendation = false;
+        _hasRecommendation = true;
+      });
 
-    await _syncCurrentSessionToHistory();
+      await _syncCurrentSessionToHistory();
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _isLoadingRecommendation = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.message),
+          backgroundColor: AppColors.danger,
+        ),
+      );
+      return;
+    }
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scrollController.hasClients) {
@@ -324,9 +417,16 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> {
     });
 
     final rawModal = _modalController.text.replaceAll(RegExp(r'[^0-9]'), '');
-    final modal = double.tryParse(rawModal) ?? 500000.0;
+    final modal = double.tryParse(rawModal) ?? 0.0;
     final rawPorsi = _targetController.text.replaceAll(RegExp(r'[^0-9]'), '');
-    final porsi = int.tryParse(rawPorsi) ?? 50;
+    final porsi = int.tryParse(rawPorsi) ?? 0;
+
+    var catalog = CatalogService.cachedMenus;
+    if (catalog.isEmpty) {
+      try {
+        catalog = await CatalogService.fetchMenus();
+      } catch (_) {}
+    }
 
     final chatResult = await GeminiService.chatWithAssistant(
       userMessage: query,
@@ -335,6 +435,8 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> {
       userName: _userName,
       currentModal: modal,
       currentPorsi: porsi,
+      catalog: catalog,
+      categorySlug: _selectedCategorySlug,
     );
 
     if (!mounted) return;
@@ -365,25 +467,228 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> {
     });
   }
 
-  void _onOrderRecommendation() {
-    final bundleProduct = ProductModel(
-      id: 'ai-package-50',
-      name:
-          'Paket Rekomendasi AI (${_selectedPriority == 0 ? "Profit Maksimal" : "Variasi Menu"})',
-      category: _selectedProductType,
-      price: _currentPackage.totalModalValue,
-      vendor: _currentPackage.items.map((e) => e.vendor).toSet().join(' & '),
-      image: _currentPackage.items.first.imagePath,
-      rating: 4.9,
-      reviewCount: 50,
-      description:
-          'Paket rekomendasi cerdas AI: ${_currentPackage.items.map((e) => e.title).join(' + ')}. Estimasi profit ${_currentPackage.estimasiProfit.replaceAll("\n", " ")}.',
-    );
+  ProductModel? _resolveProductForItem(RecommendationItem item) {
+    return item.product ??
+        CatalogService.findCachedByMenuId(item.menuId) ??
+        CatalogService.findCachedByName(
+          item.title.replaceAll(RegExp(r'\s*\([^)]*\)\s*$'), ''),
+        );
+  }
+
+  Future<void> _openRecommendedItemDetail(RecommendationItem item) async {
+    var resolved = _resolveProductForItem(item);
+    if (resolved == null && CatalogService.cachedMenus.isEmpty) {
+      try {
+        await CatalogService.fetchMenus();
+        resolved = _resolveProductForItem(item);
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    if (resolved == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Detail menu belum tersedia di server. Silakan generate ulang.',
+          ),
+          backgroundColor: AppColors.warning,
+        ),
+      );
+      return;
+    }
 
     Navigator.pushNamed(
       context,
-      AppRoutes.checkout,
-      arguments: bundleProduct,
+      AppRoutes.productDetail,
+      arguments: {
+        'product': resolved,
+        'initialQuantity': item.qty > 0 ? item.qty : 1,
+      },
+    );
+  }
+
+  Future<void> _onOrderRecommendation() async {
+    if (_currentPackage.items.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Belum ada menu rekomendasi untuk di-checkout.'),
+        ),
+      );
+      return;
+    }
+
+    if (CatalogService.cachedMenus.isEmpty) {
+      try {
+        await CatalogService.fetchMenus();
+      } catch (_) {}
+    }
+
+    final grouped = <String, ({String vendorName, List<CartItem> items})>{};
+
+    for (final item in _currentPackage.items) {
+      final resolved = _resolveProductForItem(item);
+      if (resolved == null || resolved.backendMenuId == null) continue;
+
+      final key = resolved.merchantId != null
+          ? 'id:${resolved.merchantId}'
+          : 'name:${resolved.vendor.trim().toLowerCase()}';
+      final qty = item.qty > 0 ? item.qty : 1;
+      final existing = grouped[key];
+      if (existing != null) {
+        existing.items.add(CartItem(product: resolved, quantity: qty));
+      } else {
+        grouped[key] = (
+          vendorName: resolved.vendor,
+          items: [CartItem(product: resolved, quantity: qty)],
+        );
+      }
+    }
+
+    if (!mounted) return;
+    if (grouped.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Menu dari rekomendasi tidak ditemukan di katalog aktif server. Silakan generate ulang.',
+          ),
+          backgroundColor: AppColors.warning,
+        ),
+      );
+      return;
+    }
+
+    final merchantGroups = grouped.values.toList();
+    if (merchantGroups.length == 1) {
+      Navigator.pushNamed(
+        context,
+        AppRoutes.checkout,
+        arguments: CheckoutRequest(
+          items: merchantGroups.first.items,
+          fromCart: false,
+        ),
+      );
+      return;
+    }
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Paket Lintas Dapur',
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Rekomendasi variasi berasal dari ${merchantGroups.length} dapur berbeda. Pilih dapur yang ingin di-checkout terlebih dahulu:',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                for (final group in merchantGroups) ...[
+                  Builder(
+                    builder: (_) {
+                      final totalPortions = group.items.fold<int>(
+                        0,
+                        (sum, e) => sum + e.quantity,
+                      );
+                      final subtotal = group.items.fold<double>(
+                        0,
+                        (sum, e) => sum + e.subtotal,
+                      );
+                      return Container(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: AppColors.secondaryBg,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: AppColors.cardBorder),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    group.vendorName,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: AppColors.textPrimary,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    '${group.items.length} menu ($totalPortions porsi) • ${AppCurrency.format(subtotal)}',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      color: AppColors.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            ElevatedButton(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: AppColors.primary,
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 8,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              onPressed: () {
+                                Navigator.pop(ctx);
+                                Navigator.pushNamed(
+                                  context,
+                                  AppRoutes.checkout,
+                                  arguments: CheckoutRequest(
+                                    items: group.items,
+                                    fromCart: false,
+                                  ),
+                                );
+                              },
+                              child: const Text(
+                                'Checkout',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -447,7 +752,140 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> {
     );
   }
 
-  /// App Bar bersih dengan tombol kembali, judul tengah, dan tombol pembuka Sidebar History
+  void _showAiGuideSheet() {
+    FocusScope.of(context).unfocus();
+    if (widget.onShowGuide != null) {
+      widget.onShowGuide!();
+      return;
+    }
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Panduan AI Assistant',
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close_rounded, size: 20),
+                      onPressed: () => Navigator.pop(ctx),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                _aiGuidePoint(
+                  icon: Icons.tune_rounded,
+                  title: '1. Atur Modal & Target Porsi',
+                  desc:
+                      'Masukkan total modalmu agar AI menghitung rekomendasi hanya dari menu yang aktif & tersedia.',
+                ),
+                _aiGuidePoint(
+                  icon: Icons.trending_up_rounded,
+                  title: '2. Profit Maksimal vs Variasi Menu',
+                  desc:
+                      'Profit Maksimal memfokuskan 1 menu dengan estimasi untung terbaik. Variasi Menu memilih hingga 5 menu berbeda.',
+                ),
+                _aiGuidePoint(
+                  icon: Icons.storefront_rounded,
+                  title: '3. Paket Lintas Dapur',
+                  desc:
+                      'Jika variasi menu berasal dari beberapa dapur berbeda, ketuk "Pesan Paket Rekomendasi Ini" untuk atur porsi & checkout tiap dapur.',
+                ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  height: 46,
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text(
+                      'Mengerti',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _aiGuidePoint({
+    required IconData icon,
+    required String title,
+    required String desc,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: AppColors.primarySoft,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(icon, color: AppColors.primary, size: 18),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w800,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  desc,
+                  style: TextStyle(
+                    fontSize: 12,
+                    height: 1.45,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// App Bar bersih dengan tombol kembali, judul tengah, bantuan panduan, dan pembuka Sidebar History
   Widget _buildAppBar() {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
@@ -475,17 +913,31 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> {
               letterSpacing: -0.3,
             ),
           ),
-          IconButton(
-            tooltip: 'Riwayat Percakapan',
-            icon: Icon(
-              Icons.more_vert_rounded,
-              color: AppColors.textPrimary,
-              size: 22,
-            ),
-            onPressed: () {
-              FocusScope.of(context).unfocus();
-              _scaffoldKey.currentState?.openEndDrawer();
-            },
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IconButton(
+                tooltip: 'Panduan AI & Lintas Dapur',
+                icon: Icon(
+                  Icons.help_outline_rounded,
+                  color: AppColors.textPrimary,
+                  size: 21,
+                ),
+                onPressed: _showAiGuideSheet,
+              ),
+              IconButton(
+                tooltip: 'Riwayat Percakapan',
+                icon: Icon(
+                  Icons.more_vert_rounded,
+                  color: AppColors.textPrimary,
+                  size: 22,
+                ),
+                onPressed: () {
+                  FocusScope.of(context).unfocus();
+                  _scaffoldKey.currentState?.openEndDrawer();
+                },
+              ),
+            ],
           ),
         ],
       ),
@@ -903,6 +1355,9 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> {
       isScrollControlled: true,
       builder: (ctx) {
         return Container(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(ctx).height * 0.72,
+          ),
           padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
           decoration: BoxDecoration(
             color: AppColors.surface,
@@ -963,8 +1418,12 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> {
                 ],
               ),
               const SizedBox(height: 16),
-              ..._categoryOptions.map((opt) {
-                final isSelected = opt.title == _selectedProductType;
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  children: _categoryOptions.map((opt) {
+                final isSelected = opt.slug == _selectedCategorySlug &&
+                    opt.title == _selectedProductType;
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 10),
                   child: Material(
@@ -977,6 +1436,7 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> {
                       onTap: () {
                         setState(() {
                           _selectedProductType = opt.title;
+                          _selectedCategorySlug = opt.slug;
                         });
                         Navigator.pop(ctx);
                       },
@@ -1057,7 +1517,9 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> {
                     ),
                   ),
                 );
-              }),
+              }).toList(),
+                ),
+              ),
             ],
           ),
         );
@@ -1228,6 +1690,7 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> {
 
           // 2. Baris: Total Modal (Rp) & Target Penjualan (Opsional)
           Row(
+            key: widget.parameterTourKey,
             children: [
               // Kolom Kiri: Total Modal
               Expanded(
@@ -1264,7 +1727,13 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> {
                                 fontWeight: FontWeight.w800,
                                 color: AppColors.textPrimary,
                               ),
-                              decoration: const InputDecoration(
+                              decoration: InputDecoration(
+                                hintText: 'Contoh: 500.000',
+                                hintStyle: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w500,
+                                  color: AppColors.textMuted,
+                                ),
                                 filled: false,
                                 fillColor: Colors.transparent,
                                 border: InputBorder.none,
@@ -1324,12 +1793,19 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> {
                           Expanded(
                             child: TextField(
                               controller: _targetController,
+                              keyboardType: TextInputType.number,
                               style: TextStyle(
                                 fontSize: 13,
                                 fontWeight: FontWeight.w800,
                                 color: AppColors.textPrimary,
                               ),
-                              decoration: const InputDecoration(
+                              decoration: InputDecoration(
+                                hintText: 'Contoh: 50',
+                                hintStyle: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w500,
+                                  color: AppColors.textMuted,
+                                ),
                                 filled: false,
                                 fillColor: Colors.transparent,
                                 border: InputBorder.none,
@@ -1370,6 +1846,7 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> {
           ),
           const SizedBox(height: 8),
           Row(
+            key: widget.focusTourKey,
             children: [
               // Chip 1: Profit Maksimal
               Expanded(
@@ -1642,116 +2119,157 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> {
     );
   }
 
-  /// Card Item Makanan (Sesuai Redesign)
+  /// Card Item Makanan (Ketuk kartu untuk buka Detail Menu dengan jumlah porsi AI)
   Widget _buildFoodItemCard(RecommendationItem item) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-      decoration: BoxDecoration(
-        color: AppColors.secondaryBg,
+    return Material(
+      color: AppColors.secondaryBg,
+      borderRadius: BorderRadius.circular(22),
+      child: InkWell(
         borderRadius: BorderRadius.circular(22),
-        border: Border.all(
-          color: AppColors.cardBorder,
-        ),
-      ),
-      child: Row(
-        children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(28),
-            child: Image.asset(
-              item.imagePath,
-              width: 56,
-              height: 56,
-              fit: BoxFit.cover,
-              errorBuilder: (context, error, stackTrace) => Container(
-                width: 56,
-                height: 56,
-                color: AppColors.primarySoft,
-                child: const Icon(
-                  Icons.fastfood_rounded,
-                  color: AppColors.primary,
-                ),
-              ),
+        onTap: () => _openRecommendedItemDetail(item),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(
+              color: AppColors.cardBorder,
             ),
           ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  item.title,
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w800,
-                    color: AppColors.textPrimary,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        'Rp ${item.pricePerPcs}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w800,
-                          color: Color(0xFFD9774A),
+          child: Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(28),
+                child: item.imagePath.startsWith('http')
+                    ? Image.network(
+                        item.imagePath,
+                        width: 56,
+                        height: 56,
+                        fit: BoxFit.cover,
+                        errorBuilder: (context, error, stackTrace) => Container(
+                          width: 56,
+                          height: 56,
+                          color: AppColors.primarySoft,
+                          child: const Icon(
+                            Icons.fastfood_rounded,
+                            color: AppColors.primary,
+                          ),
+                        ),
+                      )
+                    : Image.asset(
+                        item.imagePath,
+                        width: 56,
+                        height: 56,
+                        fit: BoxFit.cover,
+                        errorBuilder: (context, error, stackTrace) => Container(
+                          width: 56,
+                          height: 56,
+                          color: AppColors.primarySoft,
+                          child: const Icon(
+                            Icons.fastfood_rounded,
+                            color: AppColors.primary,
+                          ),
                         ),
                       ),
-                    ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
                     Text(
-                      ' /pcs',
+                      item.title,
                       style: TextStyle(
-                        fontSize: 11,
-                        color: AppColors.textSecondary,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            'Rp ${item.pricePerPcs}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFFD9774A),
+                            ),
+                          ),
+                        ),
+                        Text(
+                          ' /pcs',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: AppColors.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (item.suggestedSellPrice != null &&
+                        item.suggestedSellPrice!.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        'Saran jual Rp ${item.suggestedSellPrice}/pcs',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.success,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 4),
+                    GestureDetector(
+                      onTap: () {
+                        Navigator.pushNamed(
+                          context,
+                          AppRoutes.storeProfile,
+                          arguments: {
+                            'name': item.vendor,
+                            'slug': item.merchantSlug ??
+                                CatalogService.slugForVendorName(item.vendor),
+                          },
+                        );
+                      },
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.storefront_outlined,
+                            size: 13,
+                            color: AppColors.primary,
+                          ),
+                          const SizedBox(width: 5),
+                          Expanded(
+                            child: Text(
+                              item.vendor,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.primary,
+                                decoration: TextDecoration.underline,
+                              ),
+                            ),
+                          ),
+                          const Icon(
+                            Icons.chevron_right_rounded,
+                            size: 14,
+                            color: AppColors.primary,
+                          ),
+                        ],
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 4),
-                GestureDetector(
-                  onTap: () {
-                    Navigator.pushNamed(
-                      context,
-                      AppRoutes.storeProfile,
-                      arguments: item.vendor,
-                    );
-                  },
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.storefront_outlined,
-                        size: 13,
-                        color: AppColors.primary,
-                      ),
-                      const SizedBox(width: 5),
-                      Expanded(
-                        child: Text(
-                          item.vendor,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.primary,
-                            decoration: TextDecoration.underline,
-                          ),
-                        ),
-                      ),
-                      const Icon(
-                        Icons.chevron_right_rounded,
-                        size: 14,
-                        color: AppColors.primary,
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -1840,11 +2358,19 @@ class _AIAssistantScreenState extends State<AIAssistantScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Expanded(
-                  child: _buildMetricTile(
-                    label: 'Saran Harga Jual',
-                    value: _currentPackage.saranHargaJual,
-                    unitSuffix: '/pcs',
-                  ),
+                  child: _currentPackage.items.length > 1
+                      ? _buildMetricTile(
+                          label: 'Estimasi Omzet',
+                          value: (_currentPackage.estimasiOmzet != null &&
+                                  _currentPackage.estimasiOmzet!.isNotEmpty)
+                              ? _currentPackage.estimasiOmzet!
+                              : _currentPackage.saranHargaJual,
+                        )
+                      : _buildMetricTile(
+                          label: 'Saran Harga Jual',
+                          value: _currentPackage.saranHargaJual,
+                          unitSuffix: '/pcs',
+                        ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(

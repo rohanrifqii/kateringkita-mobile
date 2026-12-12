@@ -1,23 +1,60 @@
+import 'product_model.dart';
+
 /// Model item makanan dalam paket rekomendasi AI
 class RecommendationItem {
   final String title;
   final String pricePerPcs;
   final String vendor;
   final String imagePath;
+  final int qty;
+  final double unitPrice;
+  final int? menuId;
+  final int? merchantId;
+  final String? merchantSlug;
+  final String? suggestedSellPrice;
+  final double suggestedSellValue;
+  final ProductModel? product;
 
   const RecommendationItem({
     required this.title,
     required this.pricePerPcs,
     required this.vendor,
     required this.imagePath,
+    this.qty = 1,
+    this.unitPrice = 0.0,
+    this.menuId,
+    this.merchantId,
+    this.merchantSlug,
+    this.suggestedSellPrice,
+    this.suggestedSellValue = 0.0,
+    this.product,
   });
 
   factory RecommendationItem.fromJson(Map<String, dynamic> json) {
+    final parsedQty = (json['qty'] as num?)?.toInt() ?? 1;
+    final parsedUnitPrice = (json['unitPrice'] as num?)?.toDouble() ??
+        (double.tryParse(
+              (json['pricePerPcs']?.toString() ?? '').replaceAll(RegExp(r'[^0-9]'), ''),
+            ) ??
+            0.0);
+    final parsedSellVal = (json['suggestedSellValue'] as num?)?.toDouble() ??
+        (double.tryParse(
+              (json['suggestedSellPrice']?.toString() ?? '')
+                  .replaceAll(RegExp(r'[^0-9]'), ''),
+            ) ??
+            0.0);
     return RecommendationItem(
       title: json['title']?.toString() ?? 'Menu Pilihan',
-      pricePerPcs: json['pricePerPcs']?.toString() ?? '3.000',
+      pricePerPcs: json['pricePerPcs']?.toString() ?? '0',
       vendor: json['vendor']?.toString() ?? 'Mitra KateringKita',
-      imagePath: json['imagePath']?.toString() ?? 'assets/images/risoles.png',
+      imagePath: json['imagePath']?.toString() ?? '',
+      qty: parsedQty > 0 ? parsedQty : 1,
+      unitPrice: parsedUnitPrice,
+      menuId: (json['menuId'] as num?)?.toInt(),
+      merchantId: (json['merchantId'] as num?)?.toInt(),
+      merchantSlug: json['merchantSlug']?.toString(),
+      suggestedSellPrice: json['suggestedSellPrice']?.toString(),
+      suggestedSellValue: parsedSellVal,
     );
   }
 
@@ -26,6 +63,13 @@ class RecommendationItem {
         'pricePerPcs': pricePerPcs,
         'vendor': vendor,
         'imagePath': imagePath,
+        'qty': qty,
+        'unitPrice': unitPrice,
+        if (menuId != null) 'menuId': menuId,
+        if (merchantId != null) 'merchantId': merchantId,
+        if (merchantSlug != null) 'merchantSlug': merchantSlug,
+        if (suggestedSellPrice != null) 'suggestedSellPrice': suggestedSellPrice,
+        if (suggestedSellValue > 0) 'suggestedSellValue': suggestedSellValue,
       };
 }
 
@@ -35,6 +79,7 @@ class AIRecommendationPackage {
   final String modalTerpakai;
   final String sisaModal;
   final String saranHargaJual;
+  final String? estimasiOmzet;
   final String estimasiProfit;
   final String roiLabel;
   final double totalModalValue;
@@ -45,9 +90,10 @@ class AIRecommendationPackage {
     required this.modalTerpakai,
     required this.sisaModal,
     required this.saranHargaJual,
+    this.estimasiOmzet,
     required this.estimasiProfit,
     this.roiLabel = 'Optimal ROI',
-    this.totalModalValue = 437500.0,
+    this.totalModalValue = 0.0,
     this.explanation,
   });
 
@@ -61,32 +107,22 @@ class AIRecommendationPackage {
           .toList();
     }
 
-    if (parsedItems.isEmpty) {
-      parsedItems = const [
-        RecommendationItem(
-          title: 'Risoles Mayo (25 Porsi)',
-          pricePerPcs: '2.500',
-          vendor: 'Dapur Bu Tima',
-          imagePath: 'assets/images/risoles.png',
-        ),
-      ];
-    }
-
     double totalVal = 0.0;
     if (json['totalModalValue'] != null) {
       totalVal = (json['totalModalValue'] as num).toDouble();
     } else {
       final clean = (json['modalTerpakai']?.toString() ?? '')
           .replaceAll(RegExp(r'[^0-9]'), '');
-      totalVal = double.tryParse(clean) ?? 400000.0;
+      totalVal = double.tryParse(clean) ?? 0.0;
     }
 
     return AIRecommendationPackage(
       items: parsedItems,
-      modalTerpakai: json['modalTerpakai']?.toString() ?? 'Rp 400.000',
-      sisaModal: json['sisaModal']?.toString() ?? 'Rp 100.000',
-      saranHargaJual: json['saranHargaJual']?.toString() ?? 'Rp 5.000',
-      estimasiProfit: json['estimasiProfit']?.toString() ?? '+40%',
+      modalTerpakai: json['modalTerpakai']?.toString() ?? 'Rp 0',
+      sisaModal: json['sisaModal']?.toString() ?? 'Rp 0',
+      saranHargaJual: json['saranHargaJual']?.toString() ?? 'Rp 0',
+      estimasiOmzet: json['estimasiOmzet']?.toString(),
+      estimasiProfit: json['estimasiProfit']?.toString() ?? '+0%',
       roiLabel: json['roiLabel']?.toString() ?? 'Optimal ROI',
       totalModalValue: totalVal,
       explanation: json['explanation']?.toString(),
@@ -98,6 +134,7 @@ class AIRecommendationPackage {
         'modalTerpakai': modalTerpakai,
         'sisaModal': sisaModal,
         'saranHargaJual': saranHargaJual,
+        if (estimasiOmzet != null) 'estimasiOmzet': estimasiOmzet,
         'estimasiProfit': estimasiProfit,
         'roiLabel': roiLabel,
         'totalModalValue': totalModalValue,
@@ -139,6 +176,7 @@ class AIChatSession {
   final String subtitle;
   final String updatedAt;
   final String selectedProductType;
+  final String? selectedCategorySlug;
   final String modalText;
   final String targetText;
   final int selectedPriority;
@@ -152,6 +190,7 @@ class AIChatSession {
     required this.subtitle,
     required this.updatedAt,
     required this.selectedProductType,
+    this.selectedCategorySlug,
     required this.modalText,
     required this.targetText,
     required this.selectedPriority,
@@ -184,11 +223,13 @@ class AIChatSession {
     return AIChatSession(
       id: json['id']?.toString() ?? DateTime.now().millisecondsSinceEpoch.toString(),
       title: json['title']?.toString() ?? 'Percakapan Baru',
-      subtitle: json['subtitle']?.toString() ?? 'Snack Basah',
+      subtitle: json['subtitle']?.toString() ?? 'Semua Kategori',
       updatedAt: json['updatedAt']?.toString() ?? 'Baru saja',
-      selectedProductType: json['selectedProductType']?.toString() ?? 'Snack Basah',
-      modalText: json['modalText']?.toString() ?? '500.000',
-      targetText: json['targetText']?.toString() ?? '50 Porsi',
+      selectedProductType:
+          json['selectedProductType']?.toString() ?? 'Semua Kategori',
+      selectedCategorySlug: json['selectedCategorySlug']?.toString(),
+      modalText: json['modalText']?.toString() ?? '',
+      targetText: json['targetText']?.toString() ?? '',
       selectedPriority: (json['selectedPriority'] as num?)?.toInt() ?? 0,
       hasRecommendation: json['hasRecommendation'] == true,
       package: pkg,
@@ -202,6 +243,8 @@ class AIChatSession {
         'subtitle': subtitle,
         'updatedAt': updatedAt,
         'selectedProductType': selectedProductType,
+        if (selectedCategorySlug != null)
+          'selectedCategorySlug': selectedCategorySlug,
         'modalText': modalText,
         'targetText': targetText,
         'selectedPriority': selectedPriority,
