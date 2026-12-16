@@ -3,7 +3,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/app_colors.dart';
 import '../../core/app_currency.dart';
@@ -15,6 +14,8 @@ import '../../services/api_client.dart';
 import '../../services/catalog_service.dart';
 import '../../services/order_service.dart';
 import '../../widgets/app_modal_dialog.dart';
+import '../../widgets/app_toast.dart';
+import '../../widgets/order_whatsapp_launcher.dart';
 import '../../widgets/payment_method_tile.dart';
 import '../../widgets/review_order_sheet.dart';
 
@@ -171,32 +172,7 @@ class _OrdersScreenState extends State<OrdersScreen> {
   }
 
   Future<void> _openWhatsApp(OrderModel order) async {
-    try {
-      final wa = await OrderService.getOrderWhatsapp(order.orderCode);
-      if (wa.url.isNotEmpty) {
-        final uri = Uri.tryParse(wa.url);
-        if (uri != null &&
-            await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-          return;
-        }
-      }
-    } catch (_) {}
-
-    if (!mounted) return;
-    final product = await _resolveProductForOrder(order);
-    if (!mounted) return;
-    Navigator.pushNamed(
-      context,
-      AppRoutes.whatsappGenerator,
-      arguments: {
-        'product': product,
-        'quantity': order.quantity,
-        'total': order.totalPrice,
-        'orderCode': order.orderCode,
-        'location': order.pickupPointName,
-        'note': order.note ?? '-',
-      },
-    );
+    await OrderWhatsAppLauncher.openForOrder(context, order);
   }
 
   Future<void> _handleCancelOrder(OrderModel order) async {
@@ -227,33 +203,19 @@ class _OrdersScreenState extends State<OrdersScreen> {
             .toList();
         _busyOrderCodes.remove(order.orderCode);
       });
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: const Text('Pesanan berhasil dibatalkan.'),
-            behavior: SnackBarBehavior.floating,
-            action: SnackBarAction(
-              label: 'Lihat',
-              onPressed: () {
-                if (mounted) setState(() => _selectedTabIndex = 2);
-              },
-            ),
-          ),
-        );
+      AppToast.showSuccess(
+        context,
+        'Pesanan berhasil dibatalkan.',
+        actionLabel: 'Lihat',
+        onAction: () {
+          if (mounted) setState(() => _selectedTabIndex = 2);
+        },
+      );
       _loadOrders(showLoading: false);
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() => _busyOrderCodes.remove(order.orderCode));
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text(e.message),
-            backgroundColor: AppColors.danger,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+      AppToast.showError(context, e.message);
       if (e.statusCode == 409) {
         _loadOrders(showLoading: false);
       }
@@ -273,33 +235,19 @@ class _OrdersScreenState extends State<OrdersScreen> {
             .toList();
         _busyOrderCodes.remove(order.orderCode);
       });
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: const Text('Pesanan selesai! Terima kasih.'),
-            behavior: SnackBarBehavior.floating,
-            action: SnackBarAction(
-              label: 'Lihat',
-              onPressed: () {
-                if (mounted) setState(() => _selectedTabIndex = 1);
-              },
-            ),
-          ),
-        );
+      AppToast.showSuccess(
+        context,
+        'Pesanan selesai! Terima kasih.',
+        actionLabel: 'Lihat',
+        onAction: () {
+          if (mounted) setState(() => _selectedTabIndex = 1);
+        },
+      );
       _loadOrders(showLoading: false);
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() => _busyOrderCodes.remove(order.orderCode));
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text(e.message),
-            backgroundColor: AppColors.danger,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+      AppToast.showError(context, e.message);
     }
   }
 
@@ -764,6 +712,30 @@ class _OrdersScreenState extends State<OrdersScreen> {
                           overflow: TextOverflow.ellipsis,
                           style: AppTextStyles.h4.copyWith(fontSize: 14.5),
                         ),
+                        Builder(
+                          builder: (_) {
+                            final optionSummary = order.items
+                                .expand((i) => i.options)
+                                .where((s) => s.trim().isNotEmpty)
+                                .join(', ');
+                            if (optionSummary.isEmpty) {
+                              return const SizedBox.shrink();
+                            }
+                            return Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Text(
+                                optionSummary,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTextStyles.bodySmall.copyWith(
+                                  color: AppColors.primary,
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            );
+                          },
+                        ),
                         const SizedBox(height: 4),
                         Text(
                           '${order.quantity} Porsi • ${order.paymentMethodLabel}',
@@ -911,7 +883,9 @@ class _OrdersScreenState extends State<OrdersScreen> {
                       const SizedBox(width: 6),
                       OutlinedButton.icon(
                         style: OutlinedButton.styleFrom(
-                          foregroundColor: AppColors.successDark,
+                          foregroundColor: AppColors.isDarkMode
+                              ? AppColors.success
+                              : AppColors.successDark,
                           side: BorderSide(
                               color: AppColors.success.withValues(alpha: 0.5)),
                           padding: const EdgeInsets.symmetric(

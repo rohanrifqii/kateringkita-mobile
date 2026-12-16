@@ -4,7 +4,6 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/app_colors.dart';
 import '../../core/app_currency.dart';
@@ -16,6 +15,8 @@ import '../../services/api_client.dart';
 import '../../services/catalog_service.dart';
 import '../../services/order_service.dart';
 import '../../widgets/app_modal_dialog.dart';
+import '../../widgets/app_toast.dart';
+import '../../widgets/order_whatsapp_launcher.dart';
 import '../../widgets/payment_method_tile.dart';
 import '../../widgets/review_order_sheet.dart';
 
@@ -182,26 +183,11 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
         _isMutating = false;
       });
       _countdownTimer?.cancel();
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(
-            content: Text('Pesanan berhasil dibatalkan.'),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+      AppToast.showSuccess(context, 'Pesanan berhasil dibatalkan.');
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() => _isMutating = false);
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text(e.message),
-            backgroundColor: AppColors.danger,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+      AppToast.showError(context, e.message);
       if (e.statusCode == 409) {
         _loadDetail(silent: true);
       }
@@ -233,58 +219,21 @@ class _OrderDetailScreenState extends State<OrderDetailScreen>
         _order = updated;
         _isMutating = false;
       });
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(
-            content: Text('Pesanan selesai! Terima kasih telah memesan.'),
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+      AppToast.showSuccess(
+        context,
+        'Pesanan selesai! Terima kasih telah memesan.',
+      );
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() => _isMutating = false);
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text(e.message),
-            backgroundColor: AppColors.danger,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+      AppToast.showError(context, e.message);
     }
   }
 
   Future<void> _openWhatsApp() async {
     final order = _order;
     if (order == null) return;
-    try {
-      final wa = await OrderService.getOrderWhatsapp(order.orderCode);
-      if (wa.url.isNotEmpty) {
-        final uri = Uri.tryParse(wa.url);
-        if (uri != null &&
-            await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-          return;
-        }
-      }
-    } catch (_) {}
-
-    if (!mounted) return;
-    final product = await _resolveFirstProduct(order);
-    if (!mounted) return;
-    Navigator.pushNamed(
-      context,
-      AppRoutes.whatsappGenerator,
-      arguments: {
-        'product': product,
-        'quantity': order.quantity,
-        'total': order.totalPrice,
-        'orderCode': order.orderCode,
-        'location': order.pickupPointName,
-        'note': order.note ?? '-',
-      },
-    );
+    await OrderWhatsAppLauncher.openForOrder(context, order);
   }
 
   Future<ProductModel> _resolveFirstProduct(OrderModel order) async {

@@ -7,10 +7,9 @@ import '../../core/app_currency.dart';
 import '../../core/app_routes.dart';
 import '../../core/app_text_styles.dart';
 import '../../models/order_model.dart';
-import '../../models/product_model.dart';
 import '../../services/api_client.dart';
-import '../../services/catalog_service.dart';
 import '../../services/order_service.dart';
+import '../../widgets/order_whatsapp_launcher.dart';
 
 class ActiveOrdersScreen extends StatefulWidget {
   const ActiveOrdersScreen({super.key});
@@ -332,40 +331,11 @@ class _ActiveOrdersScreenState extends State<ActiveOrdersScreen> {
                                             ),
                                             elevation: 0,
                                           ),
-                                          onPressed: () {
-                                            final product =
-                                                CatalogService.findCachedByMenuId(
-                                                        order.firstMenuId) ??
-                                                    CatalogService
-                                                        .findCachedByName(
-                                                            order.productName) ??
-                                                    ProductModel(
-                                                      id: order.orderCode,
-                                                      name: order.productName,
-                                                      price: order.quantity > 0
-                                                          ? order.totalPrice /
-                                                              order.quantity
-                                                          : order.totalPrice,
-                                                      rating: 0,
-                                                      reviewCount: 0,
-                                                      image: order.image,
-                                                      vendor:
-                                                          order.merchantName,
-                                                      description: '',
-                                                    );
-                                            Navigator.pushNamed(
-                                              context,
-                                              AppRoutes.whatsappGenerator,
-                                              arguments: {
-                                                'product': product,
-                                                'quantity': order.quantity,
-                                                'total': order.totalPrice,
-                                                'orderCode': order.orderCode,
-                                                'location':
-                                                    order.pickupPointName,
-                                              },
-                                            );
-                                          },
+                                          onPressed: () =>
+                                              OrderWhatsAppLauncher.openForOrder(
+                                            context,
+                                            order,
+                                          ),
                                         ),
                                       ],
                                     ),

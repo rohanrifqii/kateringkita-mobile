@@ -2,12 +2,17 @@
 // Ngerakit format chat berisi kode order, menu, total, dan titik temu biar tinggal salin/kirim
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../core/app_colors.dart';
 import '../../core/app_currency.dart';
 import '../../core/app_routes.dart';
 import '../../core/app_text_styles.dart';
 import '../../models/cart_item.dart';
 import '../../models/product_model.dart';
+import '../../services/catalog_service.dart';
+import '../../services/order_service.dart';
+import '../../widgets/app_modal_dialog.dart';
+import '../../widgets/app_toast.dart';
 import '../../widgets/primary_button.dart';
 
 // Widget stateful halaman generator pesan WA; detail pesanan bisa dikirim lewat constructor atau route arguments
@@ -31,6 +36,8 @@ class _WhatsAppGeneratorScreenState extends State<WhatsAppGeneratorScreen> {
   ProductModel? _product;
   // daftar semua item pesanan (bisa 1 menu atau banyak dari keranjang)
   List<CartItem> _items = [];
+  String _orderCode = '-';
+  String _merchantWa = '';
 
   // jalan otomatis 1x pas halaman dibuat, siapin controller kosong dulu
   @override
@@ -60,6 +67,8 @@ class _WhatsAppGeneratorScreenState extends State<WhatsAppGeneratorScreen> {
       final phone = map['phone'] as String? ?? '-';
       final location = map['location'] as String? ?? '-';
       final note = map['note'] as String? ?? '-';
+      _orderCode = code;
+      _merchantWa = (map['merchantWa'] ?? '').toString();
 
       // kalo ada list items pake itu, kalo cuma 1 produk bungkus jadi 1 CartItem
       _product = prod;
@@ -73,9 +82,13 @@ class _WhatsAppGeneratorScreenState extends State<WhatsAppGeneratorScreen> {
                   .map((i) => '   - ${i.product.name} (${i.quantity} Porsi)')
                   .join('\n')}';
 
+      final vendorGreeting = prod.vendor.trim().isNotEmpty
+          ? prod.vendor.trim()
+          : 'Penjual KateringKita';
+
       // rakit teks pesan WA otomatis dari semua detail pesanan
       _messageController.text =
-          'Halo Admin KateringKita! 👋\n\n'
+          'Halo $vendorGreeting! 👋\n\n'
           'Saya ingin konfirmasi pesanan:\n'
           '• Kode Pesanan: $code\n'
           '• Menu: $menuText\n'
@@ -97,62 +110,61 @@ class _WhatsAppGeneratorScreenState extends State<WhatsAppGeneratorScreen> {
     super.dispose();
   }
 
-  // salin teks pesan WA ke clipboard HP lalu kasih notif SnackBar hijau
+  // salin teks pesan WA ke clipboard HP lalu kasih notif AppToast hijau
   void _copyMessage() {
     Clipboard.setData(ClipboardData(text: _messageController.text));
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Pesan berhasil disalin ke clipboard!'),
-        backgroundColor: AppColors.successDark,
-      ),
-    );
+    AppToast.showSuccess(context, 'Pesan berhasil disalin ke clipboard!');
   }
 
-  // munculin dialog konfirmasi pengiriman WA dengan pilihan ke Pesanan Aktif atau Beranda
-  void _openWhatsApp() {
-    showDialog(
-      context: context,
-      builder: (context) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Row(
-          children: const [
-            Icon(Icons.check_circle_rounded, color: AppColors.success, size: 28),
-            SizedBox(width: 8),
-            Text('Pesanan Terkirim!'),
-          ],
-        ),
-        content: const Text(
-          'WhatsApp dibuka dan pesanan Anda telah dicatat di tab Pesanan Aktif.',
-        ),
-        actions: [
-          TextButton(
-            // tutup dialog dulu, lalu buka halaman daftar pesanan aktif
-            onPressed: () {
-              Navigator.pop(context); // tutup dialog
-              Navigator.pushNamed(context, AppRoutes.activeOrders);
-            },
-            child: const Text('Lihat Pesanan Aktif'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.primary,
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            ),
-            // tutup dialog, lalu balik ke beranda dan bersihin semua tumpukan route sebelumnya
-            onPressed: () {
-              Navigator.pop(context); // tutup dialog
-              Navigator.pushNamedAndRemoveUntil(
-                context,
-                AppRoutes.mainNav,
-                (route) => false,
-              );
-            },
-            child: const Text('Kembali ke Beranda'),
-          ),
-        ],
-      ),
+  // buka aplikasi WhatsApp nyata ke nomor WA penjual dari database (tidak membuka nomor asal)
+  Future<void> _openWhatsApp() async {
+    var wa = CatalogService.normalizeWaNumber(_merchantWa);
+    if (wa.isEmpty && _orderCode.isNotEmpty && _orderCode != '-') {
+      try {
+        final serverWa = await OrderService.getOrderWhatsapp(_orderCode);
+        wa = CatalogService.normalizeWaNumber(serverWa.waNumber);
+      } catch (_) {}
+    }
+
+    if (!mounted) return;
+    if (wa.isEmpty) {
+      await AppModalDialog.show<void>(
+        context: context,
+        type: AppModalType.question,
+        title: 'Nomor WhatsApp Belum Tersedia',
+        message:
+            'Nomor WhatsApp langsung pemilik dapur ${_product?.vendor.isNotEmpty == true ? _product!.vendor : 'ini'} belum diatur di database.',
+        primaryButtonText: 'Lihat Pesanan',
+        secondaryButtonText: 'Tutup',
+        onPrimaryPressed: () {
+          Navigator.pop(context);
+          Navigator.pushNamed(context, AppRoutes.activeOrders);
+        },
+        onSecondaryPressed: () => Navigator.pop(context),
+      );
+      return;
+    }
+
+    final uri = Uri.parse(
+      'https://wa.me/$wa?text=${Uri.encodeComponent(_messageController.text)}',
     );
+    var launched = false;
+    try {
+      launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      launched = false;
+    }
+
+    if (!mounted) return;
+    if (!launched) {
+      final displayWa = wa.startsWith('62') ? '0${wa.substring(2)}' : wa;
+      await Clipboard.setData(ClipboardData(text: displayWa));
+      if (!mounted) return;
+      AppToast.showInfo(
+        context,
+        'Tidak bisa membuka WhatsApp. Nomor penjual ($displayWa) sudah disalin.',
+      );
+    }
   }
 
   // bangun tampilan utama halaman WhatsApp Generator
@@ -210,7 +222,9 @@ class _WhatsAppGeneratorScreenState extends State<WhatsAppGeneratorScreen> {
                           Text(
                             'Kuota Berhasil Diamankan!',
                             style: AppTextStyles.h4.copyWith(
-                              color: const Color(0xFF065F46),
+                              color: AppColors.isDarkMode
+                                  ? AppColors.success
+                                  : const Color(0xFF065F46),
                               fontSize: 15,
                             ),
                           ),
@@ -218,7 +232,9 @@ class _WhatsAppGeneratorScreenState extends State<WhatsAppGeneratorScreen> {
                           Text(
                             'Pesanan siap dikirim langsung via WhatsApp penjual.',
                             style: AppTextStyles.bodySmall.copyWith(
-                              color: const Color(0xFF047857),
+                              color: AppColors.isDarkMode
+                                  ? AppColors.textSecondary
+                                  : const Color(0xFF047857),
                               fontSize: 12,
                             ),
                           ),
@@ -373,10 +389,11 @@ class _WhatsAppGeneratorScreenState extends State<WhatsAppGeneratorScreen> {
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                         padding: const EdgeInsets.symmetric(vertical: 12),
                       ),
-                      // kasih notif SnackBar kalo pesan siap dikustomisasi
+                      // kasih notif AppToast kalo pesan siap dikustomisasi
                       onPressed: () {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Pesan siap dikustomisasi.')),
+                        AppToast.showInfo(
+                          context,
+                          'Pesan siap dikustomisasi.',
                         );
                       },
                     ),

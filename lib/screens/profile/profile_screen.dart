@@ -15,7 +15,9 @@ import '../../core/password_validator.dart';
 import '../../data/auth_repository.dart';
 import '../../models/user_model.dart';
 import '../../providers/theme_provider.dart';
+import '../../services/catalog_service.dart';
 import '../../widgets/app_modal_dialog.dart';
+import '../../widgets/app_toast.dart';
 import '../../widgets/password_requirements_checklist.dart';
 import 'edit_profile_screen.dart';
 
@@ -99,32 +101,26 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   void _showToast(String message) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Row(
-          children: [
-            const Icon(Icons.check_circle_rounded,
-                color: Colors.white, size: 18),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                message,
-                style:
-                    const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-              ),
-            ),
-          ],
-        ),
-        backgroundColor: AppColors.primary,
-        behavior: SnackBarBehavior.floating,
-        duration: const Duration(seconds: 2),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      ),
-    );
+    AppToast.showSuccess(context, message);
   }
 
   Future<void> _openCustomerSupportWhatsApp() async {
-    const phone = '6285852157352';
+    String phone = '';
+    try {
+      final settings = await CatalogService.fetchSettings(forceRefresh: true);
+      phone = CatalogService.normalizeWaNumber(settings.csWhatsapp);
+    } catch (_) {}
+
+    if (!mounted) return;
+    if (phone.isEmpty) {
+      AppToast.showInfo(
+        context,
+        'Nomor WhatsApp Customer Service belum diatur di server.',
+      );
+      return;
+    }
+
+    final displayPhone = phone.startsWith('62') ? '0${phone.substring(2)}' : phone;
     const message =
         'Halo Admin Customer Service KateringKita! 👋\nSaya butuh bantuan terkait pesanan / layanan katering.';
     final whatsappUrl =
@@ -136,14 +132,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
         mode: LaunchMode.externalApplication,
       );
       if (!launched) {
-        await Clipboard.setData(const ClipboardData(text: '085852157352'));
+        await Clipboard.setData(ClipboardData(text: displayPhone));
         _showToast(
-            'Nomor WhatsApp CS (0858-5215-7352) berhasil disalin ke clipboard!');
+          'Nomor WhatsApp CS ($displayPhone) berhasil disalin ke clipboard!',
+        );
       }
     } catch (_) {
-      await Clipboard.setData(const ClipboardData(text: '085852157352'));
+      await Clipboard.setData(ClipboardData(text: displayPhone));
       _showToast(
-          'Nomor WhatsApp CS (0858-5215-7352) berhasil disalin ke clipboard!');
+        'Nomor WhatsApp CS ($displayPhone) berhasil disalin ke clipboard!',
+      );
     }
   }
 
@@ -649,7 +647,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Text(
-                    'Versi 1.0.2 • Build 2025',
+                    'Versi 1.1.0 • Build 2026',
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w700,
