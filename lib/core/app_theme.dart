@@ -31,6 +31,20 @@ class AppTheme {
       dialogTheme: const DialogThemeData(
         backgroundColor: AppColors.lightSurface,
       ),
+      snackBarTheme: SnackBarThemeData(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: const Color(0xFF262017),
+        contentTextStyle: GoogleFonts.inter(
+          color: const Color(0xFFF9F8F6),
+          fontSize: 12.5,
+          fontWeight: FontWeight.w600,
+          height: 1.35,
+        ),
+        actionTextColor: AppColors.primaryLight,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        elevation: 6,
+        insetPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+      ),
       dividerColor: AppColors.lightDivider,
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
@@ -87,6 +101,23 @@ class AppTheme {
       ),
       dialogTheme: const DialogThemeData(
         backgroundColor: AppColors.darkSurface,
+      ),
+      snackBarTheme: SnackBarThemeData(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: const Color(0xFF2B2B35),
+        contentTextStyle: GoogleFonts.inter(
+          color: const Color(0xFFF9F8F6),
+          fontSize: 12.5,
+          fontWeight: FontWeight.w600,
+          height: 1.35,
+        ),
+        actionTextColor: AppColors.primaryLight,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: AppColors.darkCardBorder),
+        ),
+        elevation: 6,
+        insetPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
       ),
       dividerColor: AppColors.darkDivider,
       inputDecorationTheme: InputDecorationTheme(

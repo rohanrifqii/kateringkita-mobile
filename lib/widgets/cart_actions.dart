@@ -7,6 +7,7 @@ import '../core/app_currency.dart';
 import '../core/app_text_styles.dart';
 import '../models/product_model.dart';
 import '../providers/cart_provider.dart';
+import 'app_modal_dialog.dart';
 
 /// Aksi keranjang yang dipakai bersama oleh halaman toko, detail menu, & checkout
 /// supaya aturan "1 keranjang = 1 dapur" serta input jumlah besar (mis. 500 porsi)
@@ -113,60 +114,16 @@ class CartActions {
     required String newVendor,
     required int itemCount,
   }) {
-    return showDialog<bool>(
+    return AppModalDialog.show<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: AppColors.surface,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Row(
-          children: [
-            const Icon(Icons.storefront_rounded, color: AppColors.primary),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                'Ganti dapur?',
-                style: AppTextStyles.h3.copyWith(fontSize: 17),
-              ),
-            ),
-          ],
-        ),
-        content: Text(
-          'Keranjangmu berisi $itemCount porsi dari $oldVendor. '
-          'Satu pesanan hanya bisa dari satu dapur.\n\n'
-          'Kosongkan keranjang dan mulai pesan dari $newVendor?',
-          style: AppTextStyles.bodyMedium.copyWith(
-            color: AppColors.textSecondary,
-            height: 1.45,
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(
-              'Batal',
-              style: TextStyle(
-                color: AppColors.textSecondary,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.primary,
-              foregroundColor: Colors.white,
-              elevation: 0,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-            ),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text(
-              'Ganti Dapur',
-              style: TextStyle(fontWeight: FontWeight.w800),
-            ),
-          ),
-        ],
-      ),
+      type: AppModalType.question,
+      title: 'Ganti Dapur?',
+      message:
+          'Keranjangmu berisi $itemCount porsi dari $oldVendor. Satu pesanan hanya bisa dari satu dapur.\n\nKosongkan keranjang dan mulai pesan dari $newVendor?',
+      primaryButtonText: 'Ganti Dapur',
+      secondaryButtonText: 'Batal',
+      onPrimaryPressed: () => Navigator.pop(context, true),
+      onSecondaryPressed: () => Navigator.pop(context, false),
     );
   }
 }

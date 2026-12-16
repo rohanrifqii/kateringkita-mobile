@@ -19,6 +19,7 @@ import '../../services/order_service.dart';
 import '../../services/share_service.dart';
 import '../../services/voucher_service.dart';
 import '../../widgets/app_modal_dialog.dart';
+import '../../widgets/app_toast.dart';
 import '../../widgets/cart_actions.dart';
 import '../../widgets/review_order_sheet.dart';
 
@@ -240,35 +241,11 @@ class _StoreProfileScreenState extends State<StoreProfileScreen> {
 
   void _showToast(String message, {bool isError = false}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Row(
-            children: [
-              Icon(
-                isError ? Icons.error_outline_rounded : Icons.check_circle_rounded,
-                color: Colors.white,
-                size: 18,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  message,
-                  style: const TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          backgroundColor: isError ? AppColors.danger : AppColors.primary,
-          behavior: SnackBarBehavior.floating,
-          duration: const Duration(seconds: 2),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-        ),
-      );
+    if (isError) {
+      AppToast.showError(context, message);
+    } else {
+      AppToast.showSuccess(context, message);
+    }
   }
 
   Future<void> _toggleStoreFavorite() async {

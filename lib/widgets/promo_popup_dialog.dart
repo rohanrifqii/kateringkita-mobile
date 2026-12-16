@@ -7,6 +7,7 @@ import '../models/vendor_model.dart';
 import '../services/api_client.dart';
 import '../services/catalog_service.dart';
 import '../services/voucher_service.dart';
+import 'app_toast.dart';
 
 /// Penyimpan status tampil harian untuk pop-up promo mobile (/popup).
 class PromoPopupStore {
@@ -107,35 +108,21 @@ class _PromoPopupDialogState extends State<PromoPopupDialog> {
         _isClaiming = false;
         _isClaimed = true;
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Voucher ${claimed.code} (${claimed.benefitLabel}) berhasil diklaim! Gunakan di halaman Checkout.',
-          ),
-          backgroundColor: AppColors.success,
-          behavior: SnackBarBehavior.floating,
-        ),
+      AppToast.showSuccess(
+        context,
+        'Voucher ${claimed.code} (${claimed.benefitLabel}) berhasil diklaim! Gunakan di halaman Checkout.',
       );
       Navigator.pop(context);
     } on ApiException catch (e) {
       if (!mounted) return;
       setState(() => _isClaiming = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(e.message),
-          backgroundColor: AppColors.danger,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+      AppToast.showError(context, e.message);
     } catch (_) {
       if (!mounted) return;
       setState(() => _isClaiming = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Gagal mengklaim voucher. Silakan coba lagi.'),
-          backgroundColor: AppColors.danger,
-          behavior: SnackBarBehavior.floating,
-        ),
+      AppToast.showError(
+        context,
+        'Gagal mengklaim voucher. Silakan coba lagi.',
       );
     }
   }
