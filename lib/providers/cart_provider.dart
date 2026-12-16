@@ -29,10 +29,11 @@ class CartProvider with ChangeNotifier {
   // jumlahin total harga semua menu yang ada di keranjang
   double get totalPrice => _items.fold<double>(0, (sum, i) => sum + i.subtotal);
 
-  // cek jumlah porsi untuk satu produk tertentu, balikin 0 kalo belum masuk keranjang
+  // cek jumlah porsi untuk satu produk tertentu (termasuk variasi opsinya), balikin 0 kalo belum masuk keranjang
   int quantityOf(String productId) {
-    final index = _items.indexWhere((i) => i.id == productId);
-    return index >= 0 ? _items[index].quantity : 0;
+    return _items
+        .where((i) => i.id == productId || i.product.id == productId)
+        .fold<int>(0, (sum, i) => sum + i.quantity);
   }
 
   // cek apakah keranjang sekarang lagi keisi menu dari dapur lain
@@ -40,10 +41,16 @@ class CartProvider with ChangeNotifier {
       _items.isNotEmpty && vendorName != vendor;
 
   // tambahin menu ke keranjang; balikin false kalo beda dapur atau jumlahnya udah mentok
-  bool add(ProductModel product, {int count = 1}) {
+  bool add(
+    ProductModel product, {
+    int count = 1,
+    List<MenuOptionModel> selectedOptions = const [],
+  }) {
     // kalo menu ini dari vendor lain, tolak dulu biar nanti user ditanya mau ganti keranjang gak
     if (belongsToOtherVendor(product.vendor)) return false;
-    final index = _items.indexWhere((i) => i.id == product.id);
+    final lineKey =
+        CartItem(product: product, selectedOptions: selectedOptions).id;
+    final index = _items.indexWhere((i) => i.id == lineKey);
     if (index >= 0) {
       // kalo udah mentok batas maksimal, stop jangan ditambah lagi
       if (_items[index].quantity >= maxQuantityPerItem) return false;
@@ -56,6 +63,7 @@ class CartProvider with ChangeNotifier {
         CartItem(
           product: product,
           quantity: count.clamp(1, maxQuantityPerItem),
+          selectedOptions: List<MenuOptionModel>.from(selectedOptions),
         ),
       );
     }
@@ -65,13 +73,18 @@ class CartProvider with ChangeNotifier {
   }
 
   // kosongin keranjang lama lalu isi menu baru (dipakai pas user setuju ganti dapur)
-  void replaceWith(ProductModel product, {int quantity = 1}) {
+  void replaceWith(
+    ProductModel product, {
+    int quantity = 1,
+    List<MenuOptionModel> selectedOptions = const [],
+  }) {
     _items
       ..clear()
       ..add(
         CartItem(
           product: product,
           quantity: quantity.clamp(1, maxQuantityPerItem),
+          selectedOptions: List<MenuOptionModel>.from(selectedOptions),
         ),
       );
     // kabarin semua UI kalau isi keranjang udah diganti total

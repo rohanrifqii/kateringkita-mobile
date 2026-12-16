@@ -1,3 +1,40 @@
+import '../core/app_currency.dart';
+
+class MenuOptionModel {
+  final int id;
+  final String name;
+  final double extraPrice;
+
+  const MenuOptionModel({
+    required this.id,
+    required this.name,
+    this.extraPrice = 0,
+  });
+
+  factory MenuOptionModel.fromJson(Map<String, dynamic> json) {
+    return MenuOptionModel(
+      id: (json['id'] as num?)?.toInt() ?? 0,
+      name: (json['name'] ?? '').toString().trim(),
+      extraPrice: (json['extra_price'] as num?)?.toDouble() ?? 0,
+    );
+  }
+
+  String get priceLabel =>
+      extraPrice > 0 ? '+${AppCurrency.format(extraPrice)}' : 'Gratis';
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MenuOptionModel &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          extraPrice == other.extraPrice;
+
+  @override
+  int get hashCode => Object.hash(id, name, extraPrice);
+}
+
 class ProductModel {
   final String id;
   final String name;
@@ -11,6 +48,7 @@ class ProductModel {
   final String vendor;
   final String description;
   final List<String> options;
+  final List<MenuOptionModel> menuOptions;
   final bool isLiked;
   final String category; // 'danusan', 'manis', 'katering', 'snack'
   final String categorySlug;
@@ -35,6 +73,7 @@ class ProductModel {
     required this.vendor,
     required this.description,
     this.options = const [],
+    this.menuOptions = const [],
     this.isLiked = false,
     this.category = 'danusan',
     this.categorySlug = '',
@@ -145,12 +184,17 @@ class ProductModel {
 
     final rawOptions = json['options'];
     final parsedOptions = <String>[];
+    final parsedMenuOptions = <MenuOptionModel>[];
     if (rawOptions is List) {
       for (final o in rawOptions) {
         if (o is Map && o['name'] != null) {
-          parsedOptions.add(o['name'].toString());
-        } else if (o is String) {
-          parsedOptions.add(o);
+          final opt = MenuOptionModel.fromJson(Map<String, dynamic>.from(o));
+          if (opt.name.isNotEmpty) {
+            parsedMenuOptions.add(opt);
+            parsedOptions.add(opt.name);
+          }
+        } else if (o is String && o.trim().isNotEmpty) {
+          parsedOptions.add(o.trim());
         }
       }
     }
@@ -169,7 +213,8 @@ class ProductModel {
       description: (json['description']?.toString().trim().isNotEmpty == true)
           ? json['description'].toString().trim()
           : '$name dari $merName ($unitLabel).',
-      options: parsedOptions.isNotEmpty ? parsedOptions : const ['Standar'],
+      options: parsedOptions,
+      menuOptions: parsedMenuOptions,
       isLiked: json['is_favorite'] == true,
       category: mappedCategory,
       categorySlug: catSlug,
@@ -196,6 +241,7 @@ class ProductModel {
     String? vendor,
     String? description,
     List<String>? options,
+    List<MenuOptionModel>? menuOptions,
     bool? isLiked,
     String? category,
     String? categorySlug,
@@ -220,6 +266,7 @@ class ProductModel {
       vendor: vendor ?? this.vendor,
       description: description ?? this.description,
       options: options ?? this.options,
+      menuOptions: menuOptions ?? this.menuOptions,
       isLiked: isLiked ?? this.isLiked,
       category: category ?? this.category,
       categorySlug: categorySlug ?? this.categorySlug,

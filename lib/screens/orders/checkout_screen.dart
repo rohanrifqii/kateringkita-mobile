@@ -28,6 +28,7 @@ import '../../services/order_service.dart';
 import '../../services/voucher_service.dart';
 import '../../widgets/app_modal_dialog.dart';
 import '../../widgets/app_onboarding_tour.dart';
+import '../../widgets/app_toast.dart';
 import '../../widgets/cart_actions.dart';
 import '../../widgets/payment_method_tile.dart';
 import '../../widgets/primary_button.dart';
@@ -450,15 +451,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
         _selectedVouchers = [];
         _voucherDiscount = 0;
       });
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text(e.message),
-            backgroundColor: AppColors.danger,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+      AppToast.showError(context, e.message);
     } catch (_) {
       // Hitung estimasi lokal sementara bila quote belum siap
       double remaining = _subtotal;
@@ -587,15 +580,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       _idempotencyKey = ApiClient.generateUuidV4();
       if (!mounted) return;
       setState(() => _isSubmitting = false);
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(
-            content: Text(e.message),
-            backgroundColor: AppColors.danger,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
+      AppToast.showError(context, e.message);
     }
   }
 
@@ -936,16 +921,29 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                   overflow: TextOverflow.ellipsis,
                   style: AppTextStyles.h4.copyWith(fontSize: 15),
                 ),
+                if (line.selectedOptions.isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    line.optionsSummary,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTextStyles.bodySmall.copyWith(
+                      color: AppColors.primary,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 4),
                 Text.rich(
                   TextSpan(
                     children: [
                       TextSpan(
-                        text: _price(line.product.price),
+                        text: _price(line.unitPrice),
                         style: AppTextStyles.price.copyWith(fontSize: 14),
                       ),
                       TextSpan(
-                        text: ' / porsi',
+                        text: ' / ${line.product.unitLabel ?? 'porsi'}',
                         style: AppTextStyles.bodySmall.copyWith(fontSize: 11),
                       ),
                     ],
@@ -992,9 +990,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     if (_fromCart) context.read<CartProvider>().remove(line.id);
     // Kalo semua menu udah kehapus, kasih notif terus keluar dari checkout
     if (_lines.isEmpty && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Keranjang kosong. Pilih menu dulu ya.')),
-      );
+      AppToast.showInfo(context, 'Keranjang kosong. Pilih menu dulu ya.');
       Navigator.pop(context);
       return;
     }

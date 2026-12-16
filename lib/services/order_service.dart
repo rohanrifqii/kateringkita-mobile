@@ -69,13 +69,15 @@ class OrderService {
   }
 
   // pastikan semua item keranjang punya backendMenuId asli dari MySQL
-  static Future<List<({int menuId, int? merchantId, int qty})>>
+  static Future<
+      List<({int menuId, int? merchantId, int qty, List<int> optionIds})>>
       _resolveBackendItems(List<CartItem> items) async {
     if (CatalogService.cachedMenus.isEmpty) {
       await CatalogService.fetchMenus();
     }
 
-    final resolved = <({int menuId, int? merchantId, int qty})>[];
+    final resolved =
+        <({int menuId, int? merchantId, int qty, List<int> optionIds})>[];
     for (final item in items) {
       int? menuId = item.product.backendMenuId;
       int? merchantId = item.product.merchantId;
@@ -89,6 +91,7 @@ class OrderService {
           menuId: menuId,
           merchantId: merchantId,
           qty: item.quantity.clamp(1, 1000),
+          optionIds: item.optionIds,
         ));
       }
     }
@@ -153,7 +156,7 @@ class OrderService {
               (i) => {
                 'menu_id': i.menuId,
                 'qty': i.qty,
-                'option_ids': <int>[],
+                'option_ids': i.optionIds,
               },
             )
             .toList(),
@@ -199,12 +202,11 @@ class OrderService {
       final orders = await fetchMyOrders();
       final targetName = merchantName?.trim().toLowerCase() ?? '';
       for (final o in orders) {
-        final matchId = merchantId != null &&
-            o.merchantId != null &&
-            o.merchantId == merchantId;
-        final matchName = targetName.isNotEmpty &&
-            o.merchantName.trim().toLowerCase() == targetName;
-        if (matchId || matchName) {
+        final isMatch = merchantId != null
+            ? o.merchantId == merchantId
+            : (targetName.isNotEmpty &&
+                o.merchantName.trim().toLowerCase() == targetName);
+        if (isMatch) {
           final wa = CatalogService.normalizeWaNumber(o.merchantWa);
           if (wa.isNotEmpty) return wa;
         }
@@ -237,7 +239,7 @@ class OrderService {
           (i) => {
             'menu_id': i.menuId,
             'qty': i.qty,
-            'option_ids': <int>[],
+            'option_ids': i.optionIds,
           },
         )
         .toList();

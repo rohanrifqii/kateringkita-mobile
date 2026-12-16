@@ -11,6 +11,7 @@ import '../../models/product_model.dart';
 import '../../providers/cart_provider.dart';
 import '../../services/api_client.dart';
 import '../../services/catalog_service.dart';
+import '../../widgets/app_toast.dart';
 import '../../widgets/cart_actions.dart';
 
 class ProductDetailScreen extends StatefulWidget {
@@ -29,11 +30,20 @@ class ProductDetailScreen extends StatefulWidget {
 
 class _ProductDetailScreenState extends State<ProductDetailScreen> {
   late ProductModel _product;
-  int _selectedOptionIndex = 0;
+  final Set<int> _selectedOptionIds = <int>{};
   int _currentImageIndex = 0;
   int _selectedQty = 1;
   bool _argsInitialized = false;
   final PageController _imagePageController = PageController();
+
+  List<MenuOptionModel> get _selectedOptions => _product.menuOptions
+      .where((o) => _selectedOptionIds.contains(o.id))
+      .toList();
+
+  double get _optionsExtraPerUnit =>
+      _selectedOptions.fold<double>(0, (sum, o) => sum + o.extraPrice);
+
+  double get _unitPrice => _product.price + _optionsExtraPerUnit;
 
   List<String> get _galleryImages {
     final images = <String>[
@@ -87,6 +97,8 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
       if (!mounted || live == null) return;
       setState(() {
         _product = live;
+        final validIds = live.menuOptions.map((o) => o.id).toSet();
+        _selectedOptionIds.removeWhere((id) => !validIds.contains(id));
         _selectedQty = _clampQuantity(_selectedQty, live);
       });
     } catch (_) {}
@@ -103,7 +115,13 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
       context,
       AppRoutes.checkout,
       arguments: CheckoutRequest(
-        items: [CartItem(product: _product, quantity: _selectedQty)],
+        items: [
+          CartItem(
+            product: _product,
+            quantity: _selectedQty,
+            selectedOptions: _selectedOptions,
+          ),
+        ],
         fromCart: false,
       ),
     );
@@ -247,6 +265,17 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
                             fontWeight: FontWeight.w700,
                           ),
                         ),
+                        if (_optionsExtraPerUnit > 0) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            'Harga terpilih: ${AppCurrency.format(_unitPrice)} / ${_product.unitLabel ?? 'porsi'} (+${AppCurrency.format(_optionsExtraPerUnit)} varian)',
+                            style: AppTextStyles.bodySmall.copyWith(
+                              color: AppColors.primary,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 12.5,
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 10),
                         // Rating & Review Tag
                         Row(
@@ -463,45 +492,169 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
                             fontSize: 13,
                           ),
                         ),
-                        const SizedBox(height: 20),
-
-                        // Option Pills
-                        Wrap(
-                          spacing: 10,
-                          runSpacing: 8,
-                          children: List.generate(_product.options.length, (index) {
-                            final isSelected = _selectedOptionIndex == index;
-                            final opt = _product.options[index];
-                            return GestureDetector(
-                              onTap: () {
-                                setState(() {
-                                  _selectedOptionIndex = index;
-                                });
-                              },
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                                decoration: BoxDecoration(
-                                  color: isSelected
-                                      ? AppColors.primaryBackground
-                                      : AppColors.surface,
-                                  borderRadius: BorderRadius.circular(20),
-                                  border: Border.all(
-                                    color: isSelected ? AppColors.primary : AppColors.cardBorder,
-                                    width: isSelected ? 1.5 : 1,
-                                  ),
-                                ),
-                                child: Text(
-                                  isSelected ? '✓ $opt' : opt,
-                                  style: AppTextStyles.bodySmall.copyWith(
-                                    color: isSelected ? AppColors.primary : AppColors.textSecondary,
-                                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                                    fontSize: 12,
-                                  ),
+                        // Pilihan Varian & Tambahan (sinkron dengan menu_options & extra_price)
+                        if (_product.menuOptions.isNotEmpty) ...[
+                          const SizedBox(height: 20),
+                          Divider(height: 1, color: AppColors.cardBorder),
+                          const SizedBox(height: 16),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Pilihan Varian & Tambahan',
+                                      style: AppTextStyles.h3.copyWith(
+                                        fontSize: 16,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'Opsional • Bisa pilih hingga 10',
+                                      style: AppTextStyles.bodySmall.copyWith(
+                                        color: AppColors.textMuted,
+                                        fontSize: 11.5,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                            );
-                          }),
-                        ),
+                              if (_selectedOptionIds.isNotEmpty)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.primarySoft,
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: AppColors.primary
+                                          .withValues(alpha: 0.35),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    '${_selectedOptionIds.length} dipilih',
+                                    style: AppTextStyles.bodySmall.copyWith(
+                                      color: AppColors.primary,
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 11,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          Column(
+                            children: List.generate(_product.menuOptions.length,
+                                (index) {
+                              final opt = _product.menuOptions[index];
+                              final isSelected =
+                                  _selectedOptionIds.contains(opt.id);
+                              return Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(14),
+                                  onTap: () {
+                                    if (!isSelected &&
+                                        _selectedOptionIds.length >= 10) {
+                                      AppToast.showInfo(
+                                        context,
+                                        'Maksimal 10 pilihan per menu.',
+                                      );
+                                      return;
+                                    }
+                                    setState(() {
+                                      if (isSelected) {
+                                        _selectedOptionIds.remove(opt.id);
+                                      } else {
+                                        _selectedOptionIds.add(opt.id);
+                                      }
+                                    });
+                                  },
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 160),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 12,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: isSelected
+                                          ? AppColors.primaryBackground
+                                          : AppColors.background,
+                                      borderRadius: BorderRadius.circular(14),
+                                      border: Border.all(
+                                        color: isSelected
+                                            ? AppColors.primary
+                                            : AppColors.cardBorder,
+                                        width: isSelected ? 1.5 : 1,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            opt.name,
+                                            style: AppTextStyles.bodyMedium
+                                                .copyWith(
+                                              color: AppColors.textPrimary,
+                                              fontWeight: isSelected
+                                                  ? FontWeight.w700
+                                                  : FontWeight.w500,
+                                              fontSize: 13.5,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Text(
+                                          opt.priceLabel,
+                                          style: AppTextStyles.bodySmall
+                                              .copyWith(
+                                            color: opt.extraPrice > 0
+                                                ? (isSelected
+                                                    ? AppColors.primary
+                                                    : AppColors.textPrimary)
+                                                : AppColors.textMuted,
+                                            fontWeight: opt.extraPrice > 0
+                                                ? FontWeight.w700
+                                                : FontWeight.w500,
+                                            fontSize: 12.5,
+                                          ),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Container(
+                                          width: 22,
+                                          height: 22,
+                                          decoration: BoxDecoration(
+                                            color: isSelected
+                                                ? AppColors.primary
+                                                : Colors.transparent,
+                                            borderRadius:
+                                                BorderRadius.circular(6),
+                                            border: Border.all(
+                                              color: isSelected
+                                                  ? AppColors.primary
+                                                  : AppColors.cardBorder,
+                                              width: 1.5,
+                                            ),
+                                          ),
+                                          child: isSelected
+                                              ? const Icon(
+                                                  Icons.check_rounded,
+                                                  size: 15,
+                                                  color: Colors.white,
+                                                )
+                                              : null,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              );
+                            }),
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -522,11 +675,14 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
                     width: 42,
                     height: 42,
                     decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.9),
+                      color: AppColors.surface.withValues(alpha: 0.92),
                       shape: BoxShape.circle,
+                      border: Border.all(
+                        color: AppColors.cardBorder.withValues(alpha: 0.7),
+                      ),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.1),
+                          color: Colors.black.withValues(alpha: 0.14),
                           blurRadius: 8,
                         ),
                       ],
@@ -542,11 +698,14 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
                     width: 42,
                     height: 42,
                     decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.9),
+                      color: AppColors.surface.withValues(alpha: 0.92),
                       shape: BoxShape.circle,
+                      border: Border.all(
+                        color: AppColors.cardBorder.withValues(alpha: 0.7),
+                      ),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.1),
+                          color: Colors.black.withValues(alpha: 0.14),
                           blurRadius: 8,
                         ),
                       ],
@@ -570,22 +729,20 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
                               final nowLiked =
                                   await LikedStore.toggleLike(_product.id);
                               if (!context.mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text(nowLiked
-                                      ? 'Ditambahkan ke favorit: ${_product.name}'
-                                      : 'Dihapus dari favorit: ${_product.name}'),
-                                  duration: const Duration(seconds: 1),
-                                ),
-                              );
+                              if (nowLiked) {
+                                AppToast.showSuccess(
+                                  context,
+                                  'Ditambahkan ke favorit: ${_product.name}',
+                                );
+                              } else {
+                                AppToast.showInfo(
+                                  context,
+                                  'Dihapus dari favorit: ${_product.name}',
+                                );
+                              }
                             } on ApiException catch (e) {
                               if (!context.mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text(e.message),
-                                  backgroundColor: AppColors.danger,
-                                ),
-                              );
+                              AppToast.showError(context, e.message);
                             }
                           },
                         );
@@ -738,7 +895,7 @@ class _ProductDetailScreenState extends State<ProductDetailScreen> {
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              AppCurrency.format(_product.price * _selectedQty),
+                              AppCurrency.format(_unitPrice * _selectedQty),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(

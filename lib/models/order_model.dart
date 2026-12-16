@@ -1,4 +1,5 @@
 // model pesanan murni hasil respons endpoint /api/v1/me/orders, /orders, & /orders/:code (MySQL)
+import '../core/app_currency.dart';
 
 DateTime? _parseIsoDate(dynamic value) {
   if (value == null) return null;
@@ -30,7 +31,13 @@ class OrderItemModel {
     if (rawOpts is List) {
       for (final opt in rawOpts) {
         if (opt is Map && opt['name'] != null) {
-          parsedOptions.add(opt['name'].toString());
+          final name = opt['name'].toString().trim();
+          final extra = (opt['extra_price'] as num?)?.toDouble() ?? 0;
+          if (name.isNotEmpty) {
+            parsedOptions.add(
+              extra > 0 ? '$name (+${AppCurrency.format(extra)})' : name,
+            );
+          }
         } else if (opt != null && opt.toString().trim().isNotEmpty) {
           parsedOptions.add(opt.toString());
         }
