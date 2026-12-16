@@ -16,8 +16,8 @@ Aplikasi mobile pembeli **KateringKita** untuk memesan paket katering dan danusa
    - Registrasi & Login dengan validator kata sandi **4 aturan** (minimal 8 karakter, minimal 1 huruf kapital, minimal 1 angka, tanpa spasi).
    - Verifikasi email nyata menggunakan kode OTP 6 digit serta Lupa Kata Sandi via OTP email.
    - Avatar inisial nama bawaan yang dapat diperbarui melalui kamera/galeri ke Cloudflare R2, serta pengisian bio profil opsional.
-2. **Katalog Live, Promo & Pop-Up Harian**
-   - Sinkronisasi langsung daftar menu, stok harian real-time, 7 kategori resmi, biaya layanan server (`/meta/settings`), profil dapur, ulasan, serta daftar Menu & Dapur Favorit.
+2. **Katalog Live, Varian Menu, Promo & Pop-Up Harian**
+   - Sinkronisasi langsung daftar menu, stok harian real-time, pilihan varian/tambahan (`menu_options` beserta biaya tambahan `extra_price` yang otomatis dihitung hingga Checkout), 7 kategori resmi, biaya layanan server (`/meta/settings`), profil dapur, ulasan, serta daftar Menu & Dapur Favorit.
    - Carousel banner beranda dengan dukungan klaim voucher promo langsung serta **Pop-Up Promo Harian** (`/popup`) maksimal 1 kali per hari.
 3. **Asisten AI Danusan & Paket Lintas Dapur**
    - Terhubung ke katalog aktif dan dapur yang sedang buka untuk memilih mode **Profit Maksimal** (1 menu paling menguntungkan) atau **Variasi Menu** (hingga 5 menu beragam sesuai modal & target porsi).
@@ -37,7 +37,7 @@ Aplikasi mobile pembeli **KateringKita** untuk memesan paket katering dan danusa
 ## Cara Install APK (Untuk Pengguna & Penguji)
 
 1. Buka halaman **[Releases](https://github.com/rohanrifqii/kateringkita-mobile/releases)** pada repository ini.
-2. Unduh berkas APK rilis terbaru (`KateringKita-v1.0.0.apk`).
+2. Unduh berkas APK rilis terbaru (`KateringKita-v1.1.0.apk`).
 3. Buka berkas APK tersebut di perangkat Android Anda (izinkan pemasangan dari sumber tidak dikenal bila diminta).
 4. Pastikan perangkat terhubung ke internet agar aplikasi dapat mengambil katalog, mengirim OTP email, dan memproses pembayaran Midtrans.
 
