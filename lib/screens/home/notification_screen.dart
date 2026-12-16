@@ -4,6 +4,7 @@ import '../../core/app_colors.dart';
 import '../../core/app_routes.dart';
 import '../../core/app_text_styles.dart';
 import '../../services/api_client.dart';
+import '../../widgets/app_toast.dart';
 
 class NotificationItem {
   final int id;
@@ -138,21 +139,13 @@ class _NotificationScreenState extends State<NotificationScreen> {
           n.isRead = true;
         }
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Semua notifikasi telah ditandai sudah dibaca'),
-          behavior: SnackBarBehavior.floating,
-        ),
+      AppToast.showSuccess(
+        context,
+        'Semua notifikasi telah ditandai sudah dibaca',
       );
     } on ApiException catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(e.message),
-          backgroundColor: AppColors.danger,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+      AppToast.showError(context, e.message);
     }
   }
 
@@ -339,13 +332,16 @@ class _NotificationScreenState extends State<NotificationScreen> {
                                       decoration: BoxDecoration(
                                         color: item.isRead
                                             ? AppColors.surface
-                                            : const Color(0xFFFFF9F5),
+                                            : AppColors.primarySoft,
                                         borderRadius: BorderRadius.circular(16),
                                         border: Border.all(
                                           color: item.isRead
                                               ? AppColors.cardBorder
-                                              : AppColors.primary
-                                                  .withValues(alpha: 0.35),
+                                              : AppColors.primary.withValues(
+                                                  alpha: AppColors.isDarkMode
+                                                      ? 0.5
+                                                      : 0.35,
+                                                ),
                                           width: item.isRead ? 1 : 1.2,
                                         ),
                                         boxShadow: [

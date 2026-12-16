@@ -915,12 +915,12 @@ class _PaymentScreenState extends State<PaymentScreen>
       width: double.infinity,
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: _isVerified ? AppColors.successLight : const Color(0xFFFFF7ED),
+        color: _isVerified ? AppColors.successLight : AppColors.primarySoft,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
           color: _isVerified
               ? AppColors.success.withValues(alpha: 0.35)
-              : const Color(0xFFFFEDD5),
+              : AppColors.primary.withValues(alpha: 0.28),
         ),
       ),
       child: Row(
